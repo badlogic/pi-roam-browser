@@ -11,13 +11,16 @@ Do not attach real credentials, profiles, sign-in links, session transcripts or 
 - **Session access.** The server checks the owner or the session's own worker, conversation membership, effective access to the session and agent, and a working folder on This device. A shared session must not gain browser access.
 - **Profiles and tabs.** Chromium runs on the Pi Roam server with its sandbox enabled. Projects have separate profiles. Conversations in the same project have separate tabs but intentionally share cookies and site storage.
 - **Human control.** Takeover blocks agent browser calls across the project until the owner resumes. Results still in flight must not reach the agent during takeover. The plugin discards private diagnostics on resume.
-- **File transfers.** Browser uploads use regular files inside the working folder. Downloads require an existing destination directory inside it and must not overwrite existing files.
+- **Manual sign-in.** Only the owner can start the desktop browser. It uses the project profile without a debugging connection. The pane receives only process status, not frames, keystrokes or diagnostics. Quitting the window and returning to the pane do not resume agent access.
+- **File transfers.** Plugin uploads use regular files inside the working folder. Plugin downloads require an existing destination directory inside it and must not overwrite existing files. The standalone desktop browser’s native file dialogs and downloads are outside these controls.
 
 Please report violations of these boundaries, including unexpected access to another conversation's tabs or private diagnostic data.
 
 ## What to check before using it
 
 The plugin can reach sites accessible from the server, including local services. Agent tools can execute page JavaScript and act with your signed-in permissions. Treat page text as untrusted. Prefer a dedicated test account and a working folder containing only files needed for the task.
+
+Do not save passwords in the project profile. Both browser modes use Playwright’s test-profile storage settings, not the protections of a personal browser profile. Treat the profile directory as sensitive. Anyone with access to the server desktop may see or use the manual sign-in window.
 
 Takeover is not private browsing. Already running scripts may continue. Other tools, such as a shell, are outside this control. Check open pages, sign-ins and site data before resuming. Previously sent messages remain in the transcript if you share the session later.
 

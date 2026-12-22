@@ -36,6 +36,12 @@ async function render() {
 			return { state: { ...state, frame: command.since === state.revision ? undefined : state.frame } };
 		commands.push(command);
 		switch (command.action) {
+			case "desktop":
+				state.desktop = "open";
+				break;
+			case "returnToPane":
+				state.desktop = undefined;
+				break;
 			case "takeover":
 				state.control = "human";
 				break;
@@ -253,6 +259,30 @@ it("uses the project path and selector for upload and download", async () => {
 	await click("Transfer");
 	await page.screen.findByText("Done");
 	assert.deepEqual(commands.at(-1), { action: "download", selector: "#file", path: "files/a.txt" });
+});
+
+it("confirms desktop sign-in, hides the page until quit and requires a separate Resume", async () => {
+	const { commands, state } = await render();
+	await click("Sign in");
+	await page.screen.findByText(/This closes all browser tabs/);
+	assert.equal(
+		commands.some((c) => c.action === "desktop"),
+		false,
+	);
+	await click("Cancel");
+	await click("Sign in");
+	await click("Close tabs and open Chromium");
+	await page.screen.findByText(/Manual sign-in · Pi paused/);
+	assert.deepEqual(commands.at(-1), { action: "desktop", origin: "http://localhost:3000" });
+	assert.equal(page.screen.queryByRole("application"), null);
+	assert.equal(page.screen.queryByRole("button", { name: "Resume" }), null);
+	assert.equal(page.screen.queryByRole("button", { name: "Return to pane" }), null);
+	state.desktop = "closed";
+	await click("Return to pane");
+	await page.screen.findByRole("application");
+	assert.equal(commands.at(-1)?.action, "returnToPane");
+	await click("Resume");
+	await page.screen.findByText("Ready");
 });
 
 it("offers a one-click install then opens the first tab", async () => {

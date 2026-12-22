@@ -7,10 +7,15 @@
 - Context menus for pages, links, images and text, including PNG copy and save, Inspect and Annotate.
 - Plain-text clipboard actions, multi-click selection, keyboard shortcuts and Find in page.
 - Link destination previews, modified and middle clicks to open tabs, and mouse history buttons.
+- Owner-only desktop sign-in without a Playwright connection. Return to the background browser with the same project profile, then explicitly resume Pi.
 
 ### Changed
 
 - Combine queued wheel events and poll more often during interaction than at rest. Higher-quality JPEG frames use more bandwidth, especially on animated pages.
+
+### Fixed
+
+- A failed screencast connection during tab navigation no longer leaves the pane permanently disconnected.
 
 ## [0.1.0]
 

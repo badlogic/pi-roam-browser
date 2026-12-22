@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { BrowserContext, CDPSession, chromium, Page } from "playwright";
 import { diagnostics, pageAction } from "./browser-page.ts";
+import { Desktop } from "./desktop.ts";
 import {
 	type BrowserState,
 	type Command,
@@ -9,6 +10,7 @@ import {
 	parameters,
 	type Reply,
 	type Scope,
+	siteOrigin,
 	type Viewport,
 } from "./protocol.ts";
 
@@ -113,11 +115,14 @@ class Project {
 	private closing?: Promise<void>;
 	private expired = false;
 	private access = new AbortController();
-	private launch: () => Promise<BrowserContext>;
-	private idleMs: number;
+	private desktop?: Desktop;
+	private readonly chromium: typeof chromium;
+	private readonly profile: string;
+	private readonly idleMs: number;
 
-	constructor(launch: () => Promise<BrowserContext>, idleMs: number) {
-		this.launch = launch;
+	constructor(browser: typeof chromium, profile: string, idleMs: number) {
+		this.chromium = browser;
+		this.profile = profile;
 		this.idleMs = idleMs;
 	}
 
@@ -129,6 +134,12 @@ class Project {
 	}
 
 	async close() {
+		this.desktop?.stop();
+		this.desktop = undefined;
+		await this.closeContext();
+	}
+
+	private async closeContext() {
 		if (this.closing) return this.closing;
 		clearTimeout(this.timer);
 		this.expired = true;
@@ -159,7 +170,13 @@ class Project {
 	}
 
 	private async create(group: Group) {
-		this.context ??= this.launch()
+		this.context ??= this.chromium
+			.launchPersistentContext(this.profile, {
+				channel: "chromium",
+				chromiumSandbox: true,
+				viewport,
+				headless: true,
+			})
 			.then((context) => {
 				context.setDefaultTimeout(10_000);
 				context.setDefaultNavigationTimeout(30_000);
@@ -187,6 +204,7 @@ class Project {
 			})),
 		);
 		return {
+			desktop: this.desktop?.state,
 			tabs,
 			active: active?.id ?? "",
 			fitPane: active?.fitPane ?? true,
@@ -206,6 +224,16 @@ class Project {
 		if (this.closing) await this.closing;
 		const signal = agent ? this.access.signal : undefined;
 		signal?.throwIfAborted();
+		if (this.desktop) {
+			const { state, origin, conversation: owner } = this.desktop;
+			if (action === "state") return { state: await this.state({ tabs: [], agents: 0 }) };
+			if (action === "takeover") return {};
+			if (action !== "returnToPane" || state === "open" || state === "opening")
+				throw new Error("Quit desktop Chromium and return to the pane before continuing.");
+			this.desktop = undefined;
+			return this.run(scope, { action: "navigate", url: owner === conversation ? origin : "about:blank" });
+		}
+		if (action === "returnToPane") throw new Error("Already in the browser pane.");
 		const poll = !agent && (action === "state" || action === "diagnostics" || action === "link");
 		if (!poll) this.touch();
 		if (action === "resume") {
@@ -220,7 +248,7 @@ class Project {
 						tab.logs.clearPrivate();
 					}
 				}
-				this.access = new AbortController();
+				if (!this.desktop) this.access = new AbortController();
 			}
 			return {};
 		}
@@ -228,6 +256,20 @@ class Project {
 			this.access.abort(new Error("Browser under human control. Wait for the owner to resume."));
 		if (action === "takeover") return {};
 		const group: Group = this.groups.get(conversation) ?? { tabs: [], agents: 0 };
+		if (command.action === "desktop") {
+			const origin = siteOrigin(group.active?.page.url());
+			if (origin !== command.origin) throw new Error("The site changed. Confirm the new site before signing in.");
+			const desktop = new Desktop(conversation, origin);
+			this.desktop = desktop;
+			try {
+				await this.closeContext();
+				if (this.desktop === desktop) desktop.open(this.chromium.executablePath(), this.profile);
+			} catch (error) {
+				desktop.state = "failed";
+				throw error;
+			}
+			return {};
+		}
 		if (action === "link" && !group.active) return {};
 		if (this.expired && poll) return command.action === "state" ? { state: await this.state(group) } : { result: [] };
 		this.expired = false;
@@ -298,16 +340,7 @@ export class BrowserEngine {
 		let project = this.projects.get(scope.project);
 		if (!project) {
 			const profile = join(this.root, createHash("sha256").update(scope.project).digest("hex"));
-			project = new Project(
-				() =>
-					this.chromium.launchPersistentContext(profile, {
-						channel: "chromium",
-						chromiumSandbox: true,
-						viewport,
-						headless: true,
-					}),
-				this.idleMs,
-			);
+			project = new Project(this.chromium, profile, this.idleMs);
 			this.projects.set(scope.project, project);
 		}
 		return project.run(scope, command);

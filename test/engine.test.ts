@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import childProcess, { ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -119,6 +120,60 @@ test("a failed screencast start does not leave the tab permanently disconnected"
 	const restored = await until(state, (s) => !!s.frame);
 	assert.equal(restored.tabs[0].url, url);
 	assert.equal(detach.mock.callCount(), 1);
+});
+
+test("manual sign-in releases the project profile, stays private through exit, then resumes in the background", async (t) => {
+	const { run, human, state, url, evaluate } = await fixture(t);
+	const origin = new URL(url).origin;
+	const desktop = { action: "desktop", origin } as const;
+	const launch = t.mock.method(chromium, "launchPersistentContext");
+	await run({ action: "navigate", url: `${url}login?private=ignored#secret` });
+	await evaluate('localStorage.fixture="persistent"');
+	await run({ action: "new" }, { conversation: "other" });
+	const context = await launch.mock.calls[0].result!;
+	await assert.rejects(run(desktop), /owner/);
+	await assert.rejects(run({ action: "returnToPane" }), /owner/);
+	await assert.rejects(human({ ...desktop, origin: "https://different.test" }), /site changed/);
+	assert.equal(context.pages().length, 2);
+
+	// The child is a stand-in. CI never needs an interactive display.
+	if (process.platform === "linux" && process.env.DISPLAY === undefined) {
+		process.env.DISPLAY = ":fixture";
+		t.after(() => {
+			delete process.env.DISPLAY;
+		});
+	}
+	const child = new ChildProcess();
+	const spawn = t.mock.method(childProcess, "spawn", () => child);
+	await human(desktop);
+	assert.equal(context.pages().length, 0);
+	assert.equal(spawn.mock.callCount(), 1);
+	const [exe, args] = spawn.mock.calls[0].arguments;
+	spawn.mock.restore();
+	assert.equal(exe, chromium.executablePath());
+	assert(Array.isArray(args));
+	assert.equal(args.at(-1), origin);
+	assert(args.includes(`--user-data-dir=${launch.mock.calls[0].arguments[0]}`));
+	assert.doesNotMatch(args.join(" "), /private=ignored|#secret|--remote-debugging|--enable-automation|--no-sandbox/);
+	child.emit("spawn");
+	const paused = await state();
+	assert.equal(paused.desktop, "open");
+	assert.equal(paused.frame, undefined);
+	assert.deepEqual(paused.tabs, []);
+	await assert.rejects(human({ action: "resume" }), /Quit desktop/);
+	await assert.rejects(human({ action: "returnToPane" }), /Quit desktop/);
+	await assert.rejects(human({ action: "new" }), /Quit desktop/);
+	await assert.rejects(run({ action: "tabs" }, { conversation: "other" }), /human control/);
+	child.emit("close", 0, null);
+	assert.equal((await state()).desktop, "closed");
+	await assert.rejects(evaluate("document.title"), /human control/);
+	assert.equal(launch.mock.callCount(), 1);
+	await human({ action: "returnToPane" });
+	assert.equal((await state()).tabs[0].url, url);
+	await assert.rejects(run({ action: "screenshot" }), /human control/);
+	await human({ action: "resume" });
+	assert.equal(await evaluate("localStorage.fixture"), "persistent");
+	assert.equal(launch.mock.calls[1].arguments[1]?.headless, true);
 });
 
 test("a sign-in popup opens in the same conversation and can return a result to its opener", async (t) => {

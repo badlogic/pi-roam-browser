@@ -50,9 +50,15 @@ The working folder must be on **This device**, not an SSH host. For a remote app
 
 ## Before you sign in
 
-**Some providers block automated browsers.** For example, [Google may reject sign-in](https://support.google.com/accounts/answer/7675428?hl=en) even during human takeover. Use another sign-in method supported by the site, or use your regular browser separately. Its session does not transfer to the pane.
+**Manual sign-in** opens the plugin’s Chromium on the Pi Roam server’s desktop without connecting Playwright. It requires a graphical desktop you control. **Take over** alone keeps Playwright connected.
 
-**Use test accounts.** Conversations have separate tabs but share a project's sign-ins and site storage. The conversation picker switches between the main agent and its subagents. A session without a project has its own profile. After 30 minutes without interaction Chromium closes, discarding tabs but keeping site data in `rolandkakonyi.browser/` under Pi's data directory.
+1. Go to the app you want to test, not a one-time sign-in link. Choose **Sign in**, check the displayed site and save your work. Confirming closes **all browser tabs in this project** to release its profile.
+2. Sign in yourself in the desktop window. It opens the site’s home page, not the current path or query. Quit that Chromium instance when finished (Cmd+Q on Mac). The plugin doesn’t monitor desktop activity or apply its background idle timer to this window.
+3. Choose **Return to pane**. The background browser reopens the site with the same project profile. Check the page and choose **Resume** only when Pi may use your signed-in permissions.
+
+Only persistent site data carries over reliably. Some providers, including [Google](https://support.google.com/accounts/answer/7675428?hl=en), may still reject sign-in. Your regular browser’s session is separate.
+
+**Use test accounts.** Conversations have separate tabs but share a project's sign-ins and site storage. The conversation picker switches between the main agent and its subagents. A session without a project has its own profile. After 30 minutes without interaction the background browser closes, discarding tabs but keeping site data in `rolandkakonyi.browser/` under Pi's data directory.
 
 **Check the whole screen before sending.** Each comment includes a full viewport JPEG, the URL, coordinates and available DOM and style details. Previously sent messages can be seen if you share the session later.
 

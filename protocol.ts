@@ -60,7 +60,8 @@ export const parameters = {
 
 export const Command = union([
 	obj({ action: lit("state"), since: opt(int()), pane: opt(obj(parameters.resize)) }),
-	obj({ action: oneOf("install", "takeover", "resume", "fit") }),
+	obj({ action: oneOf("install", "takeover", "resume", "fit", "returnToPane") }),
+	obj({ action: lit("desktop"), origin: url }),
 	obj({ action: lit("context"), ...position }),
 	obj({ action: lit("link"), ...position }),
 	obj({ action: lit("selection") }),
@@ -88,7 +89,16 @@ export const Command = union([
 	obj({ action: lit("download"), ...parameters.download }),
 ]);
 export type Command = Static<typeof Command>;
+
+// Login paths, queries and fragments can contain credentials. Never put them on a command line.
+export function siteOrigin(url?: string) {
+	const site = url && URL.parse(url);
+	return site && (site.protocol === "https:" || site.protocol === "http:") ? site.origin : "about:blank";
+}
+
+export type DesktopState = "opening" | "open" | "closed" | "failed";
 export type BrowserState = {
+	desktop?: DesktopState;
 	scroll?: Point;
 	tabs: { id: string; title: string; url: string }[];
 	active: string;

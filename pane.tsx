@@ -12,13 +12,13 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { type KeyboardEvent, type RefObject, useEffect, useRef, useState } from "react";
 import styles from "./pane.module.css";
-import type { Annotation, BrowserState, Panel } from "./protocol.ts";
+import { type Annotation, type BrowserState, type DesktopState, type Panel, siteOrigin } from "./protocol.ts";
 import { bounds, Screen } from "./screen.tsx";
 import { type Action, activeUrl, type Run, useBrowser } from "./use-browser.ts";
 
 type BrowserProps = { run: Run; send: (annotations: Annotation[], message: string) => Promise<void> };
 type Note = { id: number; tab: string; annotation: Annotation };
-type Tool = "annotate" | "files" | "elements" | Panel;
+type Tool = "annotate" | "desktop" | "files" | "elements" | Panel;
 
 function target(value: string) {
 	if (/^(https?:\/\/|about:blank$)/i.test(value)) return value;
@@ -122,6 +122,94 @@ function Navigation({
 				</button>
 			</form>
 		</>
+	);
+}
+
+function ManualSignIn({
+	url,
+	act,
+	close,
+	fail,
+}: {
+	url?: string;
+	act: Action;
+	close: () => void;
+	fail: (message: string) => void;
+}) {
+	const origin = siteOrigin(url);
+	const [opening, setOpening] = useState(false);
+	return (
+		<div className={styles.panel}>
+			<p>
+				Open <strong>{origin === "about:blank" ? "a blank tab" : origin}</strong> on the Pi Roam server’s desktop
+				without automation?
+			</p>
+			<p>
+				This closes all browser tabs across this project. Save your work first. Pi stays paused. Use a test account
+				and don’t save passwords.
+			</p>
+			<div className={styles.row}>
+				<button type="button" disabled={opening} onClick={close}>
+					Cancel
+				</button>
+				<button
+					type="button"
+					className={styles.primary}
+					disabled={opening}
+					onClick={() => {
+						setOpening(true);
+						act({ action: "desktop", origin }, close, (reason) => {
+							setOpening(false);
+							fail(String(reason));
+						});
+					}}
+				>
+					{opening ? "Opening…" : "Close tabs and open Chromium"}
+				</button>
+			</div>
+		</div>
+	);
+}
+
+function DesktopSignIn({ status, act, fail }: { status: DesktopState; act: Action; fail: (message: string) => void }) {
+	const [returning, setReturning] = useState(false);
+	const finished = status === "closed" || status === "failed";
+	return (
+		<div className={styles.empty}>
+			<ComputerIcon size={28} />
+			<strong>Manual sign-in · Pi paused</strong>
+			{status === "opening" && <span>Opening Chromium…</span>}
+			{status === "open" && (
+				<span>
+					Sign in on the Pi Roam server’s desktop, then quit Chromium (⌘Q on Mac). The pane won’t see your screen
+					or keystrokes.
+				</span>
+			)}
+			{status === "failed" && (
+				<span>Chromium couldn’t start or exited unexpectedly. Check that the server has a graphical desktop.</span>
+			)}
+			{finished && (
+				<>
+					<span>
+						Review the site in the pane before you resume Pi. Persistent sign-ins are shared across this project.
+					</span>
+					<button
+						type="button"
+						className={styles.primary}
+						disabled={returning}
+						onClick={() => {
+							setReturning(true);
+							act({ action: "returnToPane" }, undefined, (reason) => {
+								setReturning(false);
+								fail(String(reason));
+							});
+						}}
+					>
+						{returning ? "Returning…" : "Return to pane"}
+					</button>
+				</>
+			)}
+		</div>
 	);
 }
 
@@ -299,7 +387,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 		pane.current?.querySelector<HTMLElement>('[role="application"]')?.focus();
 	}
 	function shortcut(e: KeyboardEvent) {
-		if (!state || e.nativeEvent.isComposing || e.shiftKey) return;
+		if (!state || state.desktop || e.nativeEvent.isComposing || e.shiftKey) return;
 		const key = e.key.toLowerCase();
 		const primary = e.metaKey || e.ctrlKey;
 		if (primary && !e.altKey && key === "l") address.current?.select();
@@ -386,6 +474,8 @@ export function BrowserPane({ run, send }: BrowserProps) {
 						</button>
 					)}
 				</div>
+			) : state.desktop ? (
+				<DesktopSignIn status={state.desktop} act={act} fail={setError} />
 			) : (
 				<>
 					<Navigation key={`nav-${state.active}`} state={state} act={act} address={address} />
@@ -439,10 +529,22 @@ export function BrowserPane({ run, send }: BrowserProps) {
 						>
 							<SearchIcon size={16} />
 						</button>
+						<button
+							type="button"
+							aria-pressed={tool === "desktop"}
+							title="Manual sign-in on the server desktop"
+							disabled={!!draft || sending}
+							onClick={() => open(tool === "desktop" ? undefined : "desktop")}
+						>
+							Sign in
+						</button>
 					</div>
 					{searching && <FindBar key={`find-${active}`} act={act} close={closeFind} />}
 					{responsive && <Responsive key={size} state={state} act={act} />}
 					{tool === "files" && <Files act={act} />}
+					{tool === "desktop" && (
+						<ManualSignIn url={activeUrl(state)} act={act} close={() => open()} fail={setError} />
+					)}
 					{state.frame && state.active ? (
 						<Screen
 							key={state.active}
