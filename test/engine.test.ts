@@ -102,6 +102,25 @@ test("Chromium renders revisioned JPEG frames, accepts input and captures matchi
 	assert.deepEqual((await human({ action: "annotate", ...region })).annotation!.region, region);
 });
 
+test("a failed screencast start does not leave the tab permanently disconnected", async (t) => {
+	const { run, state, url } = await fixture(t);
+	const launch = t.mock.method(chromium, "launchPersistentContext");
+	await run({ action: "navigate", url });
+	const context = await launch.mock.calls[0].result!;
+	const session = await context.newCDPSession(context.pages()[0]);
+	t.mock.method(context, "newCDPSession", async () => session, { times: 1 });
+	const detach = t.mock.method(session, "detach");
+	const send = session.send.bind(session);
+	t.mock.method(session, "send", async (...args: Parameters<typeof send>) => {
+		if (args[0] === "Page.startScreencast") throw new Error("Not attached to an active page");
+		return send(...args);
+	});
+	await assert.rejects(state(), /Not attached/);
+	const restored = await until(state, (s) => !!s.frame);
+	assert.equal(restored.tabs[0].url, url);
+	assert.equal(detach.mock.callCount(), 1);
+});
+
 test("a sign-in popup opens in the same conversation and can return a result to its opener", async (t) => {
 	const { url, run, state, evaluate, human } = await fixture(t);
 	await run({ action: "navigate", url });

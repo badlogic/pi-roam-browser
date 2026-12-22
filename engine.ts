@@ -49,11 +49,29 @@ class Tab {
 		clearTimeout(this.timer);
 		this.timer = setTimeout(() => this.stop(), 3000).unref();
 		this.session ??= this.start();
-		await this.session;
+		const attempt = this.session;
+		try {
+			await attempt;
+		} catch (error) {
+			// Chromium can swap targets during a new tab's first navigation.
+			// Never cache a failed attachment: the next poll needs a fresh session.
+			if (this.session === attempt) this.session = undefined;
+			throw error;
+		}
 	}
 
 	private async start() {
 		const session = await this.page.context().newCDPSession(this.page);
+		try {
+			await this.stream(session);
+			return session;
+		} catch (error) {
+			await session.detach().catch(() => {});
+			throw error;
+		}
+	}
+
+	private async stream(session: CDPSession) {
 		// Chromium can clamp the backing window to 500 px while the page itself
 		// reports 390 px. Match the screencast surface to the input coordinate space.
 		await session.send("Emulation.setVisibleSize", this.page.viewportSize() ?? viewport);
@@ -71,7 +89,6 @@ class Tab {
 			this.revision = ++revision;
 		});
 		await session.send("Page.startScreencast", { format: "jpeg", quality: 88 });
-		return session;
 	}
 
 	stop() {
