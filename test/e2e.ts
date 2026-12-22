@@ -184,6 +184,7 @@ it("opens an agent-controlled browser beside chat, suspends control and stages p
 		await search.fill("Review this");
 		await search.press("Enter");
 		await search.press("Escape");
+		await search.waitFor({ state: "hidden" });
 		await screen.press("Control+c");
 		await page.waitForFunction(() => document.body.dataset.copied === "Review this");
 		await waitForFit(page);

@@ -440,7 +440,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 							<SearchIcon size={16} />
 						</button>
 					</div>
-					{searching && <FindBar key={active} act={act} close={closeFind} />}
+					{searching && <FindBar key={`find-${active}`} act={act} close={closeFind} />}
 					{responsive && <Responsive key={size} state={state} act={act} />}
 					{tool === "files" && <Files act={act} />}
 					{state.frame && state.active ? (

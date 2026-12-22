@@ -139,6 +139,17 @@ it("routes modified clicks, history buttons and shortcuts without sending a stra
 	);
 });
 
+it("closes Find without replacing the interactive page or leaving a stale search box", async () => {
+	const { surface } = await render();
+	for (let i = 0; i < 2; i++) {
+		fireEvent.keyDown(surface, { key: "f", ctrlKey: true });
+		const search = await page.screen.findByRole("textbox", { name: "Find in page" });
+		fireEvent.keyDown(search, { key: "Escape" });
+		await waitFor(() => assert.ok(!search.isConnected));
+		assert.equal(page.screen.getByRole("application"), surface);
+	}
+});
+
 it("passes multi-click counts to Chromium so word selection works", async () => {
 	const { commands, select } = await render();
 	select(70, 80);
