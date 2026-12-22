@@ -139,8 +139,39 @@
 	color: var(--muted);
 }
 .stage {
+	position: relative;
 	overflow: hidden;
 }
+.preview,
+.save {
+	position: absolute;
+	z-index: 1;
+	background: var(--semantic-color-background-canvas);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	box-shadow: 0 2px 8px #0002;
+}
+.preview {
+	bottom: 2px;
+	left: 2px;
+	max-width: 95%;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	padding: 3px 6px;
+	pointer-events: none;
+}
+.save {
+	max-width: 95%;
+	padding: 12px;
+	text-align: end;
+}
+.save input {
+	display: block;
+	margin-block: 6px;
+	width: 100%;
+}
+
 .screen {
 	position: relative;
 	overflow: hidden;

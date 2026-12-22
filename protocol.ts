@@ -1,9 +1,16 @@
-import { int, lit, num, obj, oneOf, opt, type Static, str, union } from "@earendil-works/pi-roam/v1";
+import { bool, int, lit, num, obj, oneOf, opt, type Static, str, union } from "@earendil-works/pi-roam/v1";
 
 export type Scope = { project: string; conversation: string; folder: string; agent: boolean };
 export type Point = { x: number; y: number };
 export type Viewport = { width: number; height: number };
 export type Region = Point & Viewport;
+export type PageContext = {
+	handled: boolean;
+	editable: boolean;
+	selected: boolean;
+	link?: string;
+	image?: boolean;
+};
 
 /** A captured selection. Screenshots and frames use JPEG base64 without a data URL prefix. */
 export type Annotation = {
@@ -54,6 +61,13 @@ export const parameters = {
 export const Command = union([
 	obj({ action: lit("state"), since: opt(int()), pane: opt(obj(parameters.resize)) }),
 	obj({ action: oneOf("install", "takeover", "resume", "fit") }),
+	obj({ action: lit("context"), ...position }),
+	obj({ action: lit("link"), ...position }),
+	obj({ action: lit("selection") }),
+	obj({ action: lit("edit"), operation: oneOf("selectAll", "deleteSelection", "paste"), text: opt(str()) }),
+	obj({ action: lit("image"), ...position }),
+	obj({ action: lit("saveImage"), ...position, path: file.path }),
+	obj({ action: lit("find"), query: str({ min: 1, max: 4096 }), backwards: opt(bool()) }),
 	obj({ action: lit("annotate"), ...position, width: opt(num()), height: opt(num()) }),
 	obj({ action: oneOf("back", "forward", "reload", "tabs", "screenshot", "read") }),
 	obj({ action: lit("new"), ...parameters.new }),
@@ -65,7 +79,7 @@ export const Command = union([
 	obj({ action: lit("fill"), ...parameters.fill }),
 	obj({ action: lit("type"), ...parameters.type }),
 	obj({ action: lit("key"), ...parameters.key }),
-	obj({ action: lit("mouse"), ...parameters.mouse }),
+	obj({ action: lit("mouse"), ...parameters.mouse, clickCount: opt(int({ min: 1, max: 3 })) }),
 	obj({ action: lit("scroll"), ...parameters.scroll }),
 	obj({ action: lit("evaluate"), ...parameters.evaluate }),
 	obj({ action: lit("diagnostics"), ...parameters.diagnostics }),
@@ -86,6 +100,10 @@ export type BrowserState = {
 };
 export type Reply = {
 	state?: BrowserState;
+	context?: PageContext;
+	link?: string;
+	text?: string;
+	png?: string;
 	result?: unknown;
 	annotation?: Annotation;
 	screenshot?: string;

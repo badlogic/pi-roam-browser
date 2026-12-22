@@ -1,12 +1,20 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { clipboard } from "./clipboard.ts";
 import type { BrowserState, Command, Reply, Viewport } from "./protocol.ts";
 
 export type Run = (command: Command) => Promise<Reply>;
+export type Action = (command: Command, done?: (reply: Reply) => void, failed?: (error: unknown) => void) => void;
+
+export function activeUrl(state?: BrowserState) {
+	return state?.tabs.find((tab) => tab.id === state.active)?.url;
+}
 
 export function useBrowser(run: Run) {
 	const pane = useRef<HTMLDivElement>(null);
 	const [state, setState] = useState<BrowserState>();
 	const human = useRef(false);
+	// A clipboard permission prompt can outlive a tab, a navigation or even Resume.
+	const interaction = useRef(0);
 	const [installation, setInstallation] = useState<string>();
 	const [installing, setInstalling] = useState(false);
 	const [error, setError] = useState("");
@@ -19,12 +27,25 @@ export function useBrowser(run: Run) {
 		pendingSize.current = undefined;
 		return run({ action: "state", since, pane: size });
 	});
+	const wake = useRef<() => void>(undefined);
 	useEffect(() => {
 		let closed = false;
-		let timer: ReturnType<typeof setTimeout>;
+		let timer: ReturnType<typeof setTimeout> | undefined;
 		let previous: BrowserState | undefined;
+		let activeUntil = 0;
+		// Interrupt an idle wait on input, but don't schedule an extra poll per wheel event.
+		function boost() {
+			const now = performance.now();
+			if (timer !== undefined && now >= activeUntil) {
+				clearTimeout(timer);
+				timer = setTimeout(tick, 0);
+			}
+			activeUntil = now + 300;
+		}
+		wake.current = boost;
 		// Only one frame in flight. A hidden tab should neither stream nor keep the browser alive.
 		async function tick() {
+			timer = undefined;
 			const start = performance.now();
 			let interval = 250;
 			if (!document.hidden && pane.current?.checkVisibility?.() !== false) {
@@ -34,9 +55,17 @@ export function useBrowser(run: Run) {
 					setConnectionError("");
 					setInstallation(reply.installation);
 					let next = reply.state;
+					if (
+						previous &&
+						(previous.active !== next?.active ||
+							(previous.control === "human" && next?.control !== "human") ||
+							activeUrl(previous) !== activeUrl(next))
+					)
+						interaction.current++;
 					human.current = next?.control === "human";
 					if (next?.active) {
-						interval = 1000 / 15;
+						if (next.frame || next.active !== previous?.active) boost();
+						interval = performance.now() < activeUntil ? 1000 / 30 : 200;
 						if (
 							next.frame === undefined &&
 							next.active === previous?.active &&
@@ -49,6 +78,7 @@ export function useBrowser(run: Run) {
 				} catch (reason) {
 					if (closed) return;
 					interval = 1500;
+					interaction.current++;
 					previous = undefined;
 					setState(undefined);
 					setConnectionError(String(reason));
@@ -59,6 +89,8 @@ export function useBrowser(run: Run) {
 		void tick();
 		return () => {
 			closed = true;
+			interaction.current++;
+			wake.current = undefined;
 			clearTimeout(timer);
 		};
 	}, []);
@@ -77,21 +109,38 @@ export function useBrowser(run: Run) {
 
 	// Keep the initial down/up and subsequent typing in order across the takeover round trip.
 	const queue = useRef(Promise.resolve());
-	const move = useRef<{ command: Command }>(undefined);
-	function act(command: Command, done?: (reply: Reply) => void) {
-		// Coalesce consecutive moves behind a slow round trip, never across a click or key.
+	const pending = useRef<{ command: Command }>(undefined);
+	const act: Action = (command, done, failed) => {
 		const moving = command.action === "mouse" && command.event === "move";
-		if (moving && move.current) {
-			move.current.command = command;
-			return;
+		const mergeable = !done && !failed && (moving || command.action === "scroll");
+		if (mergeable && pending.current) {
+			const last = pending.current.command;
+			if (moving && last.action === "mouse") {
+				pending.current.command = command;
+				return;
+			}
+			// Preserve distance without merging across scroll targets or direction changes at a boundary.
+			if (
+				command.action === "scroll" &&
+				last.action === "scroll" &&
+				last.x === command.x &&
+				last.y === command.y &&
+				last.dx * command.dx >= 0 &&
+				last.dy * command.dy >= 0
+			) {
+				pending.current.command = { ...command, dx: last.dx + command.dx, dy: last.dy + command.dy };
+				return;
+			}
 		}
+		const sequence = moving ? interaction.current : ++interaction.current;
 		const entry = { command };
-		move.current = moving ? entry : undefined;
+		pending.current = mergeable ? entry : undefined;
 		queue.current = queue.current
 			.then(async () => {
-				if (move.current === entry) move.current = undefined;
+				if (pending.current === entry) pending.current = undefined;
 				const command = entry.command;
 				if (moving && !human.current) return;
+				wake.current?.();
 				if (command.action !== "resume" && !human.current) {
 					await run({ action: "takeover" });
 					human.current = true;
@@ -99,9 +148,11 @@ export function useBrowser(run: Run) {
 				if (command.action === "takeover") return;
 				const reply = await run(command);
 				if (command.action === "resume") human.current = false;
+				if ((command.action === "context" || command.action === "link") && sequence !== interaction.current) return;
 				done?.(reply);
 			})
-			.catch((reason) => setError(String(reason)));
-	}
-	return { pane, pendingSize, state, installation, installing, install, act, error, setError, connectionError };
+			.catch((reason) => (failed ? failed(reason) : setError(String(reason))));
+	};
+	const clip = clipboard(act, setError, () => interaction.current);
+	return { pane, pendingSize, state, installation, installing, install, act, clip, error, setError, connectionError };
 }

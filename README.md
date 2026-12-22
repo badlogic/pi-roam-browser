@@ -30,13 +30,27 @@ Pi's browser tools open the pane without moving focus out of chat. You can also 
 - **Inspect the page.** Open **Developer tools** for console messages, errors, network summaries or element inspection. Refresh to see new entries. Network summaries include URLs, not response bodies.
 - **Transfer files.** Enter a Playwright selector and a project-relative path. Upload a regular file or save a download to a new file in an existing directory inside the working folder.
 
+### Browse from the pane
+
+- Hover over a link to preview its destination without taking over. Middle-click or Cmd-click (Ctrl-click on Windows and Linux) opens it in a new tab. Use the mouse back and forward buttons for history.
+- Right-click, or Control-click on macOS, for link, image, editing, inspection and annotation actions. Sites that handle right-click keep their own menus. The pane looks up targets in the main document and open shadow roots, not inside frames.
+- **Copy image** and **Save image as…** use PNG. Save to a new file in the working folder. When Chromium can't read the original pixels, including many cross-origin images, the plugin captures the visible area instead.
+- Double-click a word or drag to select text. Use Cmd or Ctrl with A/C/X/V for plain-text editing. Copy and paste use the clipboard on the device displaying Pi Roam, not the server. Clipboard actions may require a secure connection and permission. If the menu can't paste, use the keyboard shortcut.
+- Use **Find in page** or Cmd/Ctrl+F. Enter searches forward, Shift+Enter searches backward and Escape closes the bar. Cmd/Ctrl+L, R, T and W select the address, reload, open a tab and close a tab. The browser hosting Pi Roam may reserve shortcuts; use the pane controls instead.
+
 ### Test a responsive layout
 
 Drag the divider to change the page's actual viewport. Click the dimensions for mobile, tablet, desktop, custom sizes or rotation. A fixed viewport scales to fit the pane. Choose **Fit pane** to return to automatic sizing. Resizing pauses while you annotate.
 
 <img src="docs/browser.png" width="800" alt="The Mobile preset shows a 390 by 844 CSS pixel viewport beside the agent's layout review.">
 
+### Reach a remote app
+
+The working folder must be on **This device**, not an SSH host. For a remote app, enter a private network URL reachable from the Pi Roam server or forward the app's port to that server and open the forwarded localhost URL.
+
 ## Before you sign in
+
+**Some providers block automated browsers.** For example, [Google may reject sign-in](https://support.google.com/accounts/answer/7675428?hl=en) even during human takeover. Use another sign-in method supported by the site, or use your regular browser separately. Its session does not transfer to the pane.
 
 **Use test accounts.** Conversations have separate tabs but share a project's sign-ins and site storage. The conversation picker switches between the main agent and its subagents. A session without a project has its own profile. After 30 minutes without interaction Chromium closes, discarding tabs but keeping site data in `rolandkakonyi.browser/` under Pi's data directory.
 

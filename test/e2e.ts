@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { join } from "node:path";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context, SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
 import { CodingApp, Project } from "@earendil-works/pi-roam/v1/coding";
@@ -114,7 +116,8 @@ it("opens an agent-controlled browser beside chat, suspends control and stages p
 		}
 		response.setHeader("Content-Type", "text/html");
 		response.end(
-			`<!doctype html><title>Fixture</title><a id="hero" style="position:fixed;inset:0;background:#0ae" href="/review">Review this</a>`,
+			`<!doctype html><title>Fixture</title><a id="hero" style="position:fixed;inset:0;background:#0ae" href="/review">Review this</a>
+			<img alt="Sample" style="position:fixed;left:4px;top:4px;width:40px;height:40px" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'/%3E">`,
 		);
 	});
 	site.listen(0, "127.0.0.1");
@@ -150,7 +153,44 @@ it("opens an agent-controlled browser beside chat, suspends control and stages p
 		await waitForFit(page);
 		const after = await screen.boundingBox();
 		assert.notEqual(before?.height, after?.height);
+		await screen.hover();
+		await page.getByText(`${url}/review`, { exact: true }).waitFor();
 		await page.getByRole("button", { name: "Take over" }).waitFor();
+		// Use a stand-in so CI never modifies the system clipboard.
+		await page.evaluate(() => {
+			Object.defineProperty(navigator, "clipboard", {
+				value: {
+					writeText: async (text: string) => {
+						document.body.dataset.copied = text;
+					},
+					write: async ([item]: ClipboardItem[]) => {
+						document.body.dataset.copied = await (await item.getType("text/plain")).text();
+					},
+				},
+			});
+		});
+		await screen.click({ button: "right" });
+		await page.getByRole("menuitem", { name: "Copy link address" }).click();
+		await page.waitForFunction((link) => document.body.dataset.copied === link, `${url}/review`);
+		await screen.click({ button: "right", position: { x: 20, y: 20 } });
+		await page.getByRole("menuitem", { name: "Save image as" }).click();
+		const imagePath = page.getByRole("textbox", { name: "Image path" });
+		await imagePath.fill("fixture.png");
+		await page.getByRole("button", { name: "Save image", exact: true }).click();
+		await imagePath.waitFor({ state: "hidden" });
+		assert.match(await readFile(join(server.home, "fixture.png"), "base64"), /^iVBORw0KGgo/);
+		await screen.press("Control+f");
+		const search = page.getByRole("textbox", { name: "Find in page" });
+		await search.fill("Review this");
+		await search.press("Enter");
+		await search.press("Escape");
+		await screen.press("Control+c");
+		await page.waitForFunction(() => document.body.dataset.copied === "Review this");
+		await waitForFit(page);
+		await screen.click({ button: "middle" });
+		await page.locator(`input[aria-label="Address"][value="${url}/review"]`).waitFor();
+		await page.getByRole("button", { name: "Close Fixture" }).nth(1).click();
+		await page.locator(`input[aria-label="Address"][value="${url}/"]`).waitFor();
 		await screen.click();
 		await page.locator(`input[aria-label="Address"][value="${url}/review"]`).waitFor();
 

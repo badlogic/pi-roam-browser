@@ -7,25 +7,33 @@ import {
 	ComputerIcon,
 	DrawIcon,
 	RefreshIcon,
+	SearchIcon,
 	UploadFileIcon,
 } from "@earendil-works/pi-roam/v1/web";
-import { useRef, useState } from "react";
+import { type KeyboardEvent, type RefObject, useEffect, useRef, useState } from "react";
 import styles from "./pane.module.css";
-import type { Annotation, BrowserState, Command, Panel, Reply } from "./protocol.ts";
+import type { Annotation, BrowserState, Panel } from "./protocol.ts";
 import { bounds, Screen } from "./screen.tsx";
-import { type Run, useBrowser } from "./use-browser.ts";
+import { type Action, activeUrl, type Run, useBrowser } from "./use-browser.ts";
 
 type BrowserProps = { run: Run; send: (annotations: Annotation[], message: string) => Promise<void> };
 type Note = { id: number; tab: string; annotation: Annotation };
 type Tool = "annotate" | "files" | "elements" | Panel;
-type Action = (command: Command, done?: (reply: Reply) => void) => void;
 
 function target(value: string) {
 	if (/^(https?:\/\/|about:blank$)/i.test(value)) return value;
 	return /^(localhost|127\.0\.0\.1|\[::1\])(?:[:/?#]|$)/i.test(value) ? `http://${value}` : `https://${value}`;
 }
 
-function Navigation({ state, act }: { state: BrowserState; act: Action }) {
+function Navigation({
+	state,
+	act,
+	address,
+}: {
+	state: BrowserState;
+	act: Action;
+	address: RefObject<HTMLInputElement | null>;
+}) {
 	const tab = state.tabs.find((t) => t.id === state.active);
 	const [draft, setDraft] = useState<string>();
 	return (
@@ -91,6 +99,7 @@ function Navigation({ state, act }: { state: BrowserState; act: Action }) {
 				</button>
 				<input
 					aria-label="Address"
+					ref={address}
 					placeholder="Enter a URL"
 					autoComplete="off"
 					spellCheck={false}
@@ -113,6 +122,57 @@ function Navigation({ state, act }: { state: BrowserState; act: Action }) {
 				</button>
 			</form>
 		</>
+	);
+}
+
+function FindBar({ act, close }: { act: Action; close: () => void }) {
+	const input = useRef<HTMLInputElement>(null);
+	const [found, setFound] = useState(true);
+	useEffect(() => {
+		input.current?.focus();
+	}, []);
+	function search(backwards = false) {
+		const query = input.current?.value;
+		if (query) act({ action: "find", query, backwards }, (reply) => setFound(reply.result === true));
+	}
+	return (
+		<form
+			className={styles.row}
+			onSubmit={(e) => {
+				e.preventDefault();
+				search();
+			}}
+		>
+			<input
+				ref={input}
+				aria-label="Find in page"
+				type="text"
+				placeholder="Find in page"
+				maxLength={4096}
+				onChange={() => setFound(true)}
+				onKeyDown={(e) => {
+					if (e.key === "Escape") {
+						e.preventDefault();
+						e.stopPropagation();
+						close();
+					}
+					if (e.key === "Enter" && e.shiftKey) {
+						e.preventDefault();
+						search(true);
+					}
+				}}
+			/>
+			{!found && <output>No match</output>}
+			<button type="button" aria-label="Previous match" onClick={() => search(true)}>
+				<ChevronLeftIcon />
+			</button>
+			<button type="submit" aria-label="Next match">
+				<ChevronRightIcon />
+			</button>
+			<button type="button" aria-label="Close find" onClick={close}>
+				<CloseIcon />
+			</button>
+		</form>
 	);
 }
 
@@ -203,7 +263,7 @@ function Pin({
 	const { region, scroll, url, viewport, comment } = note.annotation;
 	if (
 		note.tab !== state.active ||
-		state.tabs.find((t) => t.id === state.active)?.url !== url ||
+		activeUrl(state) !== url ||
 		viewport.width !== state.viewport.width ||
 		viewport.height !== state.viewport.height
 	)
@@ -220,13 +280,39 @@ function Pin({
 }
 
 export function BrowserPane({ run, send }: BrowserProps) {
-	const { pane, pendingSize, state, installation, installing, install, act, error, setError, connectionError } =
+	const { pane, pendingSize, state, installation, installing, install, act, clip, error, setError, connectionError } =
 		useBrowser(run);
 	const [tool, setTool] = useState<Tool>();
 	const [output, setOutput] = useState<{ tab: string; tool: Tool; text: string }>();
 	const active = state?.active ?? "";
 	const display = output && output.tab === active && output.tool === tool ? output.text : "";
 	const [responsive, setResponsive] = useState(false);
+	const address = useRef<HTMLInputElement>(null);
+	const [searching, setSearching] = useState(false);
+	function find() {
+		setSearching(true);
+		act({ action: "takeover" });
+		pane.current?.querySelector<HTMLInputElement>('input[aria-label="Find in page"]')?.select();
+	}
+	function closeFind() {
+		setSearching(false);
+		pane.current?.querySelector<HTMLElement>('[role="application"]')?.focus();
+	}
+	function shortcut(e: KeyboardEvent) {
+		if (!state || e.nativeEvent.isComposing || e.shiftKey) return;
+		const key = e.key.toLowerCase();
+		const primary = e.metaKey || e.ctrlKey;
+		if (primary && !e.altKey && key === "l") address.current?.select();
+		else if (primary && !e.altKey && key === "f") find();
+		else if (primary && !e.altKey && key === "t") act({ action: "new" });
+		else if (primary && !e.altKey && key === "w" && active) act({ action: "close", tab: active });
+		else if (active && ((primary && key === "r") || e.key === "F5")) act({ action: "reload" });
+		else if (active && ((e.altKey && key === "arrowleft") || (e.metaKey && key === "["))) act({ action: "back" });
+		else if (active && ((e.altKey && key === "arrowright") || (e.metaKey && key === "]"))) act({ action: "forward" });
+		else return;
+		e.preventDefault();
+		e.stopPropagation();
+	}
 	const [notes, setNotes] = useState<Note[]>([]);
 	const [draft, setDraft] = useState<Note>();
 	const [message, setMessage] = useState("");
@@ -245,14 +331,24 @@ export function BrowserPane({ run, send }: BrowserProps) {
 			);
 		} else if (next) act({ action: "takeover" });
 	}
-	function interact(command: Command) {
+	const interact: Action = (command, done, failed) => {
+		if (command.action !== "inspect" && command.action !== "annotate") return act(command, done, failed);
 		if (command.action === "annotate" && (draft || sending)) return;
-		act(command, (reply) => {
-			if (command.action === "inspect") setOutput({ tab: active, tool: "elements", text: String(reply.result) });
-			if (reply.annotation && state)
-				setDraft({ id: ++serial.current, tab: state.active, annotation: reply.annotation });
-		});
-	}
+		act(
+			command,
+			(reply) => {
+				if (command.action === "inspect") {
+					setTool("elements");
+					setOutput({ tab: active, tool: "elements", text: String(reply.result) });
+				}
+				if (reply.annotation && state) {
+					setTool("annotate");
+					setDraft({ id: ++serial.current, tab: state.active, annotation: reply.annotation });
+				}
+			},
+			failed,
+		);
+	};
 	async function submit() {
 		setSending(true);
 		try {
@@ -271,7 +367,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 	}
 	const pins = draft && !notes.some((n) => n.id === draft.id) ? [...notes, draft] : notes;
 	return (
-		<div className={styles.pane} ref={pane}>
+		<div className={styles.pane} ref={pane} onKeyDownCapture={shortcut}>
 			{error && (
 				<div className={styles.error} role="alert">
 					{error}
@@ -292,7 +388,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 				</div>
 			) : (
 				<>
-					<Navigation key={`nav-${state.active}`} state={state} act={act} />
+					<Navigation key={`nav-${state.active}`} state={state} act={act} address={address} />
 					<div className={styles.row}>
 						<button
 							type="button"
@@ -334,18 +430,32 @@ export function BrowserPane({ run, send }: BrowserProps) {
 						>
 							<UploadFileIcon size={17} />
 						</button>
+						<button
+							type="button"
+							aria-label="Find in page"
+							title="Find in page"
+							aria-pressed={searching}
+							onClick={searching ? closeFind : find}
+						>
+							<SearchIcon size={16} />
+						</button>
 					</div>
+					{searching && <FindBar key={active} act={act} close={closeFind} />}
 					{responsive && <Responsive key={size} state={state} act={act} />}
 					{tool === "files" && <Files act={act} />}
 					{state.frame && state.active ? (
 						<Screen
 							key={state.active}
 							human={human}
+							url={activeUrl(state)}
 							frame={state.frame}
 							viewport={state.viewport}
 							pendingSize={state.fitPane && !showNotes ? pendingSize : undefined}
 							mode={showNotes ? "annotate" : tool === "elements" ? "inspect" : undefined}
 							action={interact}
+							run={run}
+							clip={clip}
+							find={find}
 						>
 							{showNotes &&
 								pins.map((note, i) => (

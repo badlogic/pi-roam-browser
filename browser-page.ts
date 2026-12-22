@@ -1,8 +1,9 @@
 import { createWriteStream } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Page, Request } from "playwright";
+import { imageAction } from "./browser-image.ts";
+import { pageInteraction } from "./page-interactions.ts";
+import { projectFile } from "./project-file.ts";
 import type { Command, Panel, Point, Region, Reply } from "./protocol.ts";
 
 // Track requests from their start, not just their response: a request made during
@@ -38,18 +39,6 @@ export function diagnostics(page: Page, paused: () => boolean) {
 			for (const entries of Object.values(privatePanels)) entries.length = 0;
 		},
 	};
-}
-
-async function projectFile(folder: string, path: string, download: boolean) {
-	const root = await realpath(folder);
-	const target = resolve(folder, path);
-	// Downloads are created exclusively, so canonicalize their existing parent.
-	const file = download ? join(await realpath(dirname(target)), basename(target)) : await realpath(target);
-	const local = relative(root, file);
-	if (!local || isAbsolute(local) || local === ".." || local.startsWith(`..${sep}`))
-		throw new Error("File must be inside the project folder");
-	if (!download && !(await stat(file)).isFile()) throw new Error("Upload a regular file");
-	return file;
 }
 
 function capture(page: Page, signal?: AbortSignal) {
@@ -123,6 +112,15 @@ export async function pageAction(page: Page, command: Command, folder: string, s
 			await page.goto(url.href, navigation);
 			break;
 		}
+		case "find":
+		case "context":
+		case "link":
+		case "selection":
+		case "edit":
+			return pageInteraction(page, command);
+		case "image":
+		case "saveImage":
+			return imageAction(page, command, folder);
 		case "back":
 			await page.goBack(navigation);
 			break;
@@ -145,13 +143,13 @@ export async function pageAction(page: Page, command: Command, folder: string, s
 			await page.keyboard.press(command.key);
 			break;
 		case "mouse": {
-			const { x, y, event, button } = command;
+			const { x, y, event, button, clickCount } = command;
 			if (event === "click") await page.mouse.click(x, y, { button });
 			else {
 				await page.mouse.move(x, y);
 				signal?.throwIfAborted();
-				if (event === "down") await page.mouse.down({ button });
-				if (event === "up") await page.mouse.up({ button });
+				if (event === "down") await page.mouse.down({ button, clickCount });
+				if (event === "up") await page.mouse.up({ button, clickCount });
 			}
 			break;
 		}

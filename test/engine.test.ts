@@ -102,6 +102,44 @@ test("Chromium renders revisioned JPEG frames, accepts input and captures matchi
 	assert.deepEqual((await human({ action: "annotate", ...region })).annotation!.region, region);
 });
 
+test("a sign-in popup opens in the same conversation and can return a result to its opener", async (t) => {
+	const { url, run, state, evaluate, human } = await fixture(t);
+	await run({ action: "navigate", url });
+	const opener = (await state()).active;
+	await evaluate(`window.addEventListener("message",e=>document.title=e.data);
+		document.querySelector("button").onclick=()=>window.open("/signin","login","popup");true`);
+	await human({ action: "mouse", event: "click", x: 20, y: 20 });
+	const popup = await until(state, (s) => s.active !== opener && s.tabs.some((tab) => tab.url === `${url}signin`));
+	assert.equal(popup.control, "human");
+	await human({ action: "evaluate", script: 'window.opener.postMessage("Signed in",location.origin)' });
+	await human({ action: "close", tab: popup.active });
+	await until(state, (s) => s.active === opener && s.tabs[0].title === "Signed in");
+});
+
+test("page search wraps and private pane commands are not available to agents", async (t) => {
+	const { run, url, human, state, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	await evaluate('document.body.innerHTML="<p>needle one</p><p>needle two</p>"');
+	for (const action of ["image", "link", "context"] as const)
+		await assert.rejects(run({ action, x: 0, y: 0 }), /owner/);
+	await assert.rejects(run({ action: "selection" }), /owner/);
+	await human({ action: "link", x: 0, y: 0 });
+	assert.equal((await state()).control, "idle");
+	for (const [backwards, expected] of [
+		[false, "needle one"],
+		[false, "needle two"],
+		[false, "needle one"],
+		[true, "needle two"],
+	] as const) {
+		assert.equal((await human({ action: "find", query: "NEEDLE", backwards })).result, true);
+		assert.equal(
+			(await human({ action: "evaluate", script: "getSelection().anchorNode.textContent" })).result,
+			expected,
+		);
+	}
+	assert.equal((await human({ action: "find", query: "missing" })).result, false);
+});
+
 test("project authentication persists, tabs are conversation-scoped and other profiles stay isolated", async (t) => {
 	const { url, engine, state, run, evaluate } = await fixture(t);
 	await run({ action: "new", url });

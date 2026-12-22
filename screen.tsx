@@ -1,6 +1,19 @@
-import { type KeyboardEvent, type PointerEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { usePopup } from "@earendil-works/pi-roam/v1/web";
+import {
+	type KeyboardEvent,
+	type PointerEvent,
+	type ReactNode,
+	useEffect,
+	useEffectEvent,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
+import type { clipboard } from "./clipboard.ts";
+import { type MenuTarget, PageMenu } from "./page-menu.tsx";
 import styles from "./pane.module.css";
 import type { Command, Point, Region, Viewport } from "./protocol.ts";
+import type { Action, Run } from "./use-browser.ts";
 
 type ScreenProps = {
 	frame: string;
@@ -8,12 +21,16 @@ type ScreenProps = {
 	pendingSize?: React.RefObject<Viewport | undefined>;
 	mode: "annotate" | "inspect" | undefined;
 	human: boolean;
-	action: (command: Command) => void;
+	url?: string;
+	action: Action;
+	run: Run;
+	clip: ReturnType<typeof clipboard>;
+	find: () => void;
 	children: ReactNode;
 };
 
 // Positions on the wire and in saved annotations are Chromium CSS pixels, not sidebar pixels.
-function point(event: PointerEvent | React.WheelEvent, viewport: Viewport): Point {
+function point(event: React.MouseEvent, viewport: Viewport): Point {
 	const box = event.currentTarget.getBoundingClientRect();
 	function pixel(offset: number, rendered: number, actual: number) {
 		return Math.max(0, Math.min(actual - 1, Math.floor((offset * actual) / rendered)));
@@ -46,7 +63,62 @@ function keyCommand(event: KeyboardEvent): Command | undefined {
 	return { action: "key", key: chord.filter(Boolean).join("+") };
 }
 
-export function Screen({ frame, viewport, pendingSize, mode, human, action, children }: ScreenProps) {
+export function Screen({
+	frame,
+	viewport,
+	pendingSize,
+	mode,
+	human,
+	url,
+	action,
+	run,
+	clip,
+	find,
+	children,
+}: ScreenProps) {
+	const input = useRef<HTMLDivElement>(null);
+	const popup = usePopup();
+	const [menu, setMenu] = useState<MenuTarget>();
+	const dismiss = useEffectEvent(() => {
+		setMenu(undefined);
+		popup.onOpenChange(false);
+	});
+	useEffect(() => {
+		if (!human) dismiss();
+	}, [human]);
+	useEffect(() => {
+		if (menu && menu.url !== url) dismiss();
+	}, [menu, url]);
+	const [hover, setHover] = useState<Point>();
+	const [preview, setPreview] = useState("");
+	const lookup = useEffectEvent((at: Point) => run({ action: "link", ...at }));
+	useEffect(() => {
+		setPreview("");
+		if (!hover || mode || popup.open) return;
+		let active = true;
+		// A passive hit test never sends a mouse event or pauses the agent.
+		const timer = setTimeout(() => {
+			void lookup(hover).then(
+				(r) => {
+					if (active) setPreview(r.link ?? "");
+				},
+				() => {},
+			);
+		}, 120);
+		return () => {
+			active = false;
+			clearTimeout(timer);
+		};
+	}, [hover, mode, popup.open]);
+
+	function context(at: Point, left: number, top: number) {
+		action({ action: "context", ...at }, ({ context: page }) => {
+			if (!page || page.handled) return;
+			setMenu({ page, at, url, anchor: { getBoundingClientRect: () => new DOMRect(left, top, 0, 0) } });
+			popup.onOpenChange(true);
+		});
+	}
+
 	const stage = useRef<HTMLDivElement>(null);
 	const [height, setHeight] = useState<number>();
 	// Container query lengths can resolve to zero while Pi creates the split.
@@ -65,19 +137,48 @@ export function Screen({ frame, viewport, pendingSize, mode, human, action, chil
 		};
 	}, [pendingSize]);
 	const start = useRef<Point | null>(null);
+	const lastClick = useRef<{ at: Point; time: number; count: number } | undefined>(undefined);
 	const [selection, setSelection] = useState<Region>();
 	function pointer(event: PointerEvent<HTMLDivElement>, phase: "down" | "move" | "up") {
-		// Hover menus and tooltips should work without seizing control from Pi.
-		if (phase !== "down" && !start.current && !(human && !mode && phase === "move")) return;
 		const at = point(event, viewport);
+		if (phase === "move" && !start.current && !mode && !event.buttons) setHover(at);
+		if (phase !== "down" && !start.current && !(human && !mode && phase === "move")) return;
 		if (phase === "down") {
+			setHover(undefined);
 			event.currentTarget.focus({ preventScroll: true });
+			const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+			if (!mode && (event.button === 2 || (mac && event.ctrlKey && event.button === 0))) {
+				context(at, event.clientX, event.clientY);
+				return;
+			}
+			if (!mode && (event.button === 3 || event.button === 4)) {
+				event.preventDefault();
+				action({ action: event.button === 3 ? "back" : "forward" });
+				return;
+			}
+			if (!mode && (event.button === 1 || event.metaKey || event.ctrlKey)) {
+				event.preventDefault();
+				action({ action: "link", ...at }, ({ link }) => {
+					if (link) action({ action: "new", url: link });
+				});
+				return;
+			}
+			if (event.button > 0) return;
 			event.currentTarget.setPointerCapture?.(event.pointerId);
 			start.current = at;
+			const last = lastClick.current;
+			const repeat = last && event.timeStamp - last.time < 450 && Math.hypot(last.at.x - at.x, last.at.y - at.y) < 5;
+			lastClick.current = { at, time: event.timeStamp, count: repeat && last.count < 3 ? last.count + 1 : 1 };
 		}
 		if (!mode) {
-			const button = event.button === 2 ? "right" : event.button === 1 ? "middle" : "left";
-			action({ action: "mouse", event: phase, ...at, button });
+			const count = lastClick.current?.count ?? 1;
+			action({
+				action: "mouse",
+				event: phase,
+				...at,
+				button: "left",
+				...(phase !== "move" && count > 1 ? { clickCount: count } : {}),
+			});
 		} else if (mode === "inspect") {
 			if (phase === "up") action({ action: "inspect", ...at });
 		} else {
@@ -91,6 +192,12 @@ export function Screen({ frame, viewport, pendingSize, mode, human, action, chil
 	}
 	return (
 		<div ref={stage} className={styles.stage}>
+			{menu && <PageMenu target={menu} popup={popup} input={input} action={action} clip={clip} find={find} />}
+			{preview && (
+				<span className={styles.preview} dir="ltr">
+					{preview}
+				</span>
+			)}
 			<div
 				className={styles.screen}
 				style={{
@@ -101,6 +208,9 @@ export function Screen({ frame, viewport, pendingSize, mode, human, action, chil
 			>
 				<div
 					role="application"
+					ref={input}
+					onPointerLeave={() => setHover(undefined)}
+					onAuxClick={(e) => e.preventDefault()}
 					aria-label="Interactive browser"
 					// biome-ignore lint/a11y/noNoninteractiveTabindex: the streamed remote application receives keyboard input here.
 					tabIndex={0}
@@ -114,13 +224,27 @@ export function Screen({ frame, viewport, pendingSize, mode, human, action, chil
 						start.current = null;
 						setSelection(undefined);
 					}}
-					onContextMenu={(e) => e.preventDefault()}
+					onContextMenu={(e) => {
+						e.preventDefault();
+						e.stopPropagation();
+						if (!mode && e.button === 0 && !e.ctrlKey) context(point(e, viewport), e.clientX, e.clientY);
+					}}
 					onWheel={(e) => {
+						setHover(undefined);
 						const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? viewport.height : 1;
 						action({ action: "scroll", ...point(e, viewport), dx: e.deltaX * scale, dy: e.deltaY * scale });
 					}}
 					onKeyDown={(e) => {
 						if (mode) return;
+						if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+							const op = { c: clip.copy, x: clip.cut, a: clip.selectAll }[e.key.toLowerCase()];
+							if (op) {
+								e.preventDefault();
+								e.stopPropagation();
+								void op();
+								return;
+							}
+						}
 						if (e.key === "Escape") e.currentTarget.blur();
 						const command = keyCommand(e);
 						if (command) {
@@ -132,7 +256,9 @@ export function Screen({ frame, viewport, pendingSize, mode, human, action, chil
 					onPaste={(e) => {
 						if (!mode) {
 							e.preventDefault();
-							action({ action: "type", text: e.clipboardData.getData("text/plain") });
+							e.stopPropagation();
+							const text = e.clipboardData.getData("text/plain");
+							if (text) action({ action: "edit", operation: "paste", text });
 						}
 					}}
 				>

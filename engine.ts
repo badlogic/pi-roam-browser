@@ -2,7 +2,15 @@ import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { BrowserContext, CDPSession, chromium, Page } from "playwright";
 import { diagnostics, pageAction } from "./browser-page.ts";
-import type { BrowserState, Command, Point, Reply, Scope, Viewport } from "./protocol.ts";
+import {
+	type BrowserState,
+	type Command,
+	type Point,
+	parameters,
+	type Reply,
+	type Scope,
+	type Viewport,
+} from "./protocol.ts";
 
 // Before a pane connects, agent-only tabs still need a deterministic viewport.
 const viewport = { width: 1280, height: 800 };
@@ -62,7 +70,7 @@ class Tab {
 			this.scroll = { x: metadata.scrollOffsetX, y: metadata.scrollOffsetY };
 			this.revision = ++revision;
 		});
-		await session.send("Page.startScreencast", { format: "jpeg", quality: 80 });
+		await session.send("Page.startScreencast", { format: "jpeg", quality: 88 });
 		return session;
 	}
 
@@ -176,12 +184,12 @@ class Project {
 	async run(scope: Scope, command: Command): Promise<Reply> {
 		const { agent, conversation } = scope;
 		const { action } = command;
-		if (agent && ["state", "takeover", "resume", "install", "fit"].includes(action))
-			throw new Error("This action is reserved for the browser owner");
+		// Only actions with an agent tool schema are available to a session worker.
+		if (agent && !Object.hasOwn(parameters, action)) throw new Error("This action is reserved for the browser owner");
 		if (this.closing) await this.closing;
 		const signal = agent ? this.access.signal : undefined;
 		signal?.throwIfAborted();
-		const poll = !agent && (action === "state" || action === "diagnostics");
+		const poll = !agent && (action === "state" || action === "diagnostics" || action === "link");
 		if (!poll) this.touch();
 		if (action === "resume") {
 			if (this.access.signal.aborted) {
@@ -203,6 +211,7 @@ class Project {
 			this.access.abort(new Error("Browser under human control. Wait for the owner to resume."));
 		if (action === "takeover") return {};
 		const group: Group = this.groups.get(conversation) ?? { tabs: [], agents: 0 };
+		if (action === "link" && !group.active) return {};
 		if (this.expired && poll) return command.action === "state" ? { state: await this.state(group) } : { result: [] };
 		this.expired = false;
 		if (agent) group.agents++;

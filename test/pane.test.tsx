@@ -46,6 +46,8 @@ async function render() {
 				state.fitPane = false;
 				state.viewport = { width: command.width, height: command.height };
 				break;
+			case "link":
+				return { link: `${url}next` };
 			case "diagnostics":
 				return { result: [`entry: ${command.panel}`] };
 			case "inspect":
@@ -105,6 +107,46 @@ it("does not take over on hover; forwards scaled clicks, text, keys and scroll b
 			{ action: "scroll", x: 100, y: 200, dx: 0, dy: 40 },
 			{ action: "resume" },
 		],
+	);
+});
+
+it("routes modified clicks, history buttons and shortcuts without sending a stray left click", async () => {
+	const { surface, commands } = await render();
+	function button(button: number, metaKey = false) {
+		const event = { button, metaKey, clientX: 60, clientY: 100 };
+		fireEvent.pointerDown(surface, event);
+		fireEvent.pointerUp(surface, event);
+	}
+	button(0, true);
+	await waitFor(() => assert.ok(commands.some((c) => c.action === "new")));
+	button(3);
+	button(4);
+	fireEvent.keyDown(surface, { key: "r", ctrlKey: true });
+	fireEvent.keyDown(surface, { key: "a", metaKey: true });
+	fireEvent.paste(surface, { clipboardData: { getData: () => "plain text" } });
+	await waitFor(() => assert.equal(commands.at(-1)?.action, "edit"));
+	assert.deepEqual(
+		commands.filter((c) => c.action !== "takeover"),
+		[
+			{ action: "link", x: 100, y: 160 },
+			{ action: "new", url: `${url}next` },
+			{ action: "back" },
+			{ action: "forward" },
+			{ action: "reload" },
+			{ action: "edit", operation: "selectAll" },
+			{ action: "edit", operation: "paste", text: "plain text" },
+		],
+	);
+});
+
+it("passes multi-click counts to Chromium so word selection works", async () => {
+	const { commands, select } = await render();
+	select(70, 80);
+	select(70, 80);
+	await waitFor(() => assert.equal(commands.filter((c) => c.action === "mouse").length, 4));
+	assert.deepEqual(
+		commands.slice(-2),
+		["down", "up"].map((event) => ({ action: "mouse", event, x: 120, y: 120, button: "left", clickCount: 2 })),
 	);
 });
 
