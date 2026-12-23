@@ -1,4 +1,4 @@
-import { method, obj, Server, SessionId, str } from "@earendil-works/pi-roam/v1";
+import { bytes, method, obj, opt, Server, SessionId, str } from "@earendil-works/pi-roam/v1";
 import { ConversationKey, toolSwitches } from "@earendil-works/pi-roam/v1/harness";
 import { browserPlugin } from "./plugin.ts";
 import { Command } from "./protocol.ts";
@@ -35,5 +35,8 @@ export const Browser = browserPlugin.remote("browser", {
 	hostAddress: () => Server(),
 	admission: obj({}),
 	state: {},
-	methods: { run: method(obj({ conversation: ConversationKey, command: Command }), str()) },
+	methods: {
+		/** Answers the `Reply` as JSON, and its state's frame beside it: bytes cross a link as they are, never as base64. */
+		run: method(obj({ conversation: ConversationKey, command: Command }), obj({ reply: str(), frame: opt(bytes()) })),
+	},
 });

@@ -23,7 +23,7 @@ const initial: BrowserState = {
 	fitPane: true,
 	viewport,
 	control: "agent",
-	frame: "AA==",
+	frame: new Uint8Array([0xff, 0xd8]),
 	revision: 7,
 };
 
@@ -86,7 +86,7 @@ it("leaves Pi's hover alone while it acts; forwards scaled clicks, text, keys an
 	select(50, 90);
 	state.control = "idle";
 	await page.screen.findByText("You and Pi share this browser");
-	assert.equal(page.screen.getByAltText("Browser page").getAttribute("src"), "data:image/jpeg;base64,AA==");
+	assert.match(page.screen.getByAltText("Browser page").getAttribute("src")!, /^blob:/);
 	fireEvent.pointerMove(surface, { clientX: 75, clientY: 87 });
 	fireEvent.pointerMove(surface, { clientX: 78, clientY: 89 });
 	fireEvent.keyDown(surface, { key: "x" });

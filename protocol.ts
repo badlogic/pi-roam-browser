@@ -7,7 +7,7 @@ export type Point = { x: number; y: number };
 export type Viewport = { width: number; height: number };
 export type Region = Point & Viewport;
 
-/** A captured selection. Screenshots and frames use JPEG base64 without a data URL prefix. */
+/** A captured selection. Screenshots use JPEG base64 without a data URL prefix. */
 export type Annotation = {
 	scroll?: Point;
 	url: string;
@@ -91,7 +91,8 @@ export type BrowserState = {
 	/** Who acts now: `agent` while one of its calls runs, `paused` while a person keeps agents out. */
 	control: "agent" | "paused" | "idle";
 	revision: number;
-	frame?: string;
+	/** The page as a picture: JPEG while it moves, WebP once it is still. */
+	frame?: Uint8Array<ArrayBuffer>;
 };
 export type Reply = {
 	state?: BrowserState;

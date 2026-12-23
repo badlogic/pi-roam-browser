@@ -4,7 +4,7 @@ import type { Command, Point, Region, Viewport } from "./protocol.ts";
 import { pagePoint, useTouch } from "./touch.ts";
 
 type ScreenProps = {
-	frame: string;
+	frame: Uint8Array<ArrayBuffer>;
 	viewport: Viewport;
 	pendingSize?: React.RefObject<Viewport | undefined>;
 	mode: "annotate" | "inspect" | undefined;
@@ -39,6 +39,12 @@ function keyCommand(event: KeyboardEvent): Command | undefined {
 export function Screen({ frame, viewport, pendingSize, mode, hover, action, children }: ScreenProps) {
 	const stage = useRef<HTMLDivElement>(null);
 	const surface = useRef<HTMLDivElement>(null);
+	const image = useRef<HTMLImageElement>(null);
+	useLayoutEffect(() => {
+		const url = URL.createObjectURL(new Blob([frame], { type: frame[0] === 0xff ? "image/jpeg" : "image/webp" }));
+		image.current!.src = url;
+		return () => URL.revokeObjectURL(url);
+	}, [frame]);
 	const [height, setHeight] = useState<number>();
 	// Container query lengths can resolve to zero while Pi creates the split.
 	useLayoutEffect(() => {
@@ -136,7 +142,7 @@ export function Screen({ frame, viewport, pendingSize, mode, hover, action, chil
 						}
 					}}
 				>
-					<img alt="Browser page" draggable={false} src={`data:image/jpeg;base64,${frame}`} />
+					<img ref={image} alt="Browser page" draggable={false} />
 				</div>
 				{selection && <div className={styles.region} style={bounds(selection, viewport)} />}
 				{children}

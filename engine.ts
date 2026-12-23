@@ -13,6 +13,13 @@ const frameWaitMs = 250;
 // At most 30 frames a second for one pane: more costs bandwidth nobody sees.
 const frameIntervalMs = 33;
 const titleIntervalMs = 500;
+// A moving page streams as small, slightly soft JPEGs. Chromium's stream has no better format, but its screenshots do: a
+// page without a new frame for `stillMs` is sent once more, sharp. That one takes longer to encode, so a single change
+// (a click's effect, a blinking caret) waits for it up to `sharpWaitMs` rather than turning soft and sharp again.
+const movingQuality = 60;
+const sharpQuality = 90;
+const stillMs = 200;
+const sharpWaitMs = 120;
 let revision = 0;
 
 /** What one mounted pane was sent of a tab, and its requests waiting for a newer frame, oldest first. */
@@ -24,13 +31,19 @@ class Tab {
 	readonly logs: ReturnType<typeof diagnostics>;
 	session?: Promise<CDPSession>;
 	timer?: NodeJS.Timeout;
-	frame?: string;
+	frame?: Uint8Array<ArrayBuffer>;
 	revision = 0;
 	fitPane = true;
 	scroll?: Point;
 	title = "";
 	private titleAt = 0;
 	private readonly viewers = new Map<string, Viewer>();
+	/** The stream's newest picture, as it came, and when: the same one again is no change. */
+	private streamed = "";
+	private streamedAt = 0;
+	private still?: NodeJS.Timeout;
+	private late?: NodeJS.Timeout;
+	private sharpening = false;
 
 	constructor(page: Page, paused: () => boolean) {
 		this.page = page;
@@ -116,13 +129,50 @@ class Tab {
 				void session.send("Emulation.setVisibleSize", size).catch(() => {});
 				return;
 			}
-			this.frame = data;
 			this.scroll = { x: metadata.scrollOffsetX, y: metadata.scrollOffsetY };
-			this.revision = ++revision;
-			for (const viewer of this.viewers.values()) this.deliver(viewer);
+			if (data === this.streamed) return; // taking the sharp picture makes the stream repeat itself
+			const moving = performance.now() - this.streamedAt < stillMs;
+			this.streamed = data;
+			this.streamedAt = performance.now();
+			clearTimeout(this.still);
+			clearTimeout(this.late);
+			const soft = () => this.publish(Buffer.from(data, "base64"));
+			if (moving) {
+				soft();
+				this.still = setTimeout(() => void this.sharpen(session), stillMs);
+			} else {
+				this.late = setTimeout(soft, sharpWaitMs);
+				void this.sharpen(session);
+			}
 		});
-		await session.send("Page.startScreencast", { format: "jpeg", quality: 80 });
+		await session.send("Page.startScreencast", { format: "jpeg", quality: movingQuality });
 		return session;
+	}
+
+	private publish(frame: Uint8Array<ArrayBuffer>) {
+		this.frame = frame;
+		this.revision = ++revision;
+		for (const viewer of this.viewers.values()) this.deliver(viewer);
+	}
+
+	/** Sends the page as it is now in full quality, unless it changes meanwhile. */
+	private async sharpen(session: CDPSession) {
+		if (this.sharpening) {
+			this.still = setTimeout(() => void this.sharpen(session), stillMs);
+			return;
+		}
+		this.sharpening = true;
+		const { streamed } = this;
+		try {
+			const { data } = await session.send("Page.captureScreenshot", { format: "webp", quality: sharpQuality });
+			if (this.streamed !== streamed) return;
+			clearTimeout(this.late);
+			this.publish(Buffer.from(data, "base64"));
+		} catch {
+			// The page closed or navigated: the stream's own picture stands.
+		} finally {
+			this.sharpening = false;
+		}
 	}
 
 	stop() {
@@ -132,6 +182,10 @@ class Tab {
 			for (const answer of waiting) answer(false);
 		}
 		this.viewers.clear();
+		clearTimeout(this.still);
+		clearTimeout(this.late);
+		this.streamed = "";
+		this.streamedAt = 0;
 		void this.session?.then((session) => session.detach()).catch(() => {});
 		this.session = undefined;
 		this.frame = undefined;

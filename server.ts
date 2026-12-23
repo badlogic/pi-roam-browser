@@ -10,10 +10,18 @@ import { BrowserEngine } from "./engine.ts";
 import { Installer } from "./installer.ts";
 import { messages } from "./messages.ts";
 import { browserPlugin } from "./plugin.ts";
+import type { Reply } from "./protocol.ts";
 
 const switches = browserPlugin.thingValue(BrowserToolsKind, "switches", switchesValue(BROWSER_SWITCHES));
 const present = allow({});
 const absent = deny("Browser: access denied", messages.message("denied"));
+
+/** `reply` as the contract carries it: the frame's bytes beside the JSON. */
+function answer(reply: Reply) {
+	const frame = reply.state?.frame;
+	if (!frame) return { reply: JSON.stringify(reply) };
+	return { reply: JSON.stringify({ ...reply, state: { ...reply.state, frame: undefined } }), frame };
+}
 
 export default defineFacet((host) => {
 	serveToolSwitches(host, BrowserToolsKind, BROWSER_SWITCHES, switches);
@@ -45,13 +53,13 @@ export default defineFacet((host) => {
 						if (command.action === "install") {
 							if (!scope.install) throw new Error("Only the owner can install Chromium.");
 							installer.start();
-							return JSON.stringify({ installation: installer.required });
+							return answer({ installation: installer.required });
 						}
 						if ((command.action === "upload" || command.action === "download") && !scope.files)
 							throw new Error("File transfer needs hands-on access to This device.");
 						const installation = installer.required;
-						if (installation) return JSON.stringify({ installation });
-						return JSON.stringify(await engine.run(scope, command));
+						if (installation) return answer({ installation });
+						return answer(await engine.run(scope, command));
 					} catch (error) {
 						if (isChordError(error)) throw error;
 						const reason = error instanceof Error ? error.message : "Browser action failed";

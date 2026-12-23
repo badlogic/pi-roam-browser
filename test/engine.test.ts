@@ -44,6 +44,8 @@ async function fixture(t: TestContext, idle?: number) {
 	return { url, run, human, evaluate, state, engine, folder, root };
 }
 
+const format = (frame: Uint8Array) => (frame[0] === 0xff ? "jpeg" : "webp");
+
 async function until(state: () => Promise<BrowserState>, matches: (snapshot: BrowserState) => boolean) {
 	const deadline = Date.now() + 5000;
 	do {
@@ -70,11 +72,11 @@ test("pane measurements resize automatic tabs without pausing or replacing an ag
 	assert.equal((await human({ action: "state", pane })).state!.fitPane, false);
 });
 
-test("Chromium renders revisioned JPEG frames, accepts input and captures matching DOM, style and region data", async (t) => {
+test("Chromium renders revisioned frames, accepts input and captures matching DOM, style and region data", async (t) => {
 	const { url, run, human, state, evaluate } = await fixture(t);
 	await run({ action: "navigate", url });
 	const initial = await until(state, (s) => !!s.frame);
-	assert.match(initial.frame!, /^\/9j\//);
+	assert.equal(format(initial.frame!), "webp");
 	assert.equal(initial.tabs[0].title, "Browser test");
 	const after = await state(initial.revision);
 	assert.equal(Boolean(after.frame), after.revision !== initial.revision);
@@ -150,7 +152,8 @@ test("a pane's requests each get the next frame, even while the page is busy, or
 	const waiting = Promise.all([1, 2, 3].map(() => watch("a", shown.revision)));
 	await human({
 		action: "evaluate",
-		script: "for (let i = 1; i < 6; i++) setTimeout(() => scrollTo(0, i * 40), i * 45)",
+		script:
+			"for (let i = 1; i < 6; i++) setTimeout(() => (document.body.style.background = 'hsl(' + i * 50 + ' 80% 50%)'), i * 45)",
 	});
 	const frames = (await waiting).filter((state) => state.frame).map((state) => state.revision);
 	assert.ok(frames.length > 1, "a later request gets a later frame");
@@ -163,6 +166,34 @@ test("a pane's requests each get the next frame, even while the page is busy, or
 	await watch("a", shown.revision);
 	assert.ok(performance.now() - asked < 1000, "the page's own work holds no answer up");
 	await busy;
+});
+
+test("a moving page streams as JPEG and is sent sharp once it is still, then nothing more", async (t) => {
+	const { url, run, human } = await fixture(t);
+	await run({ action: "navigate", url });
+	const watch = async () => (await human({ action: "state", viewer: "a", since: 1 })).state!;
+	const settled = async () => {
+		const seen: string[] = [];
+		for (let quiet = 0; quiet < 4; ) {
+			const { frame } = await watch();
+			if (frame) seen.push(format(frame));
+			quiet = frame ? 0 : quiet + 1;
+		}
+		return seen;
+	};
+	await settled();
+	await human({
+		action: "evaluate",
+		script:
+			"for (let i = 1; i < 12; i++) setTimeout(() => (document.body.style.background = 'hsl(' + i * 30 + ' 80% 50%)'), i * 40)",
+	});
+	const moved = await settled();
+	assert.ok(moved.filter((kind) => kind === "jpeg").length > 3, moved.join());
+	assert.equal(moved.at(-1), "webp");
+	assert.deepEqual(await settled(), []);
+	// One change alone comes sharp at once.
+	await human({ action: "evaluate", script: "document.querySelector('#button').textContent = 'Changed'" });
+	assert.equal((await settled()).at(-1), "webp");
 });
 
 test("a pause blocks all project agents, interrupts pending actions and discards private diagnostics on resume", async (t) => {
