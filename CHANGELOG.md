@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Everyone who may message a session (Participant and above) can use its browser, not only the owner of a session shared with nobody.
+- The page streams faster: frames are sent as they are drawn, up to 30 a second, and neither a slow connection nor a busy page holds up the next one. Scrolling no longer waits for each step's round trip.
 - You and Pi use the browser at the same time: clicking, typing, scrolling or opening a tool no longer pauses Pi. **Pause Pi** replaces **Take over** for when you want it out.
 
 ### Fixed

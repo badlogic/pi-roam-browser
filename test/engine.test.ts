@@ -138,6 +138,33 @@ test("the owner and an agent use one page at the same time", async (t) => {
 	assert.equal(await evaluate("document.querySelector('#button').textContent"), "Done");
 });
 
+test("a pane's requests each get the next frame, even while the page is busy, or an answer without one", async (t) => {
+	const { url, run, human } = await fixture(t);
+	await run({ action: "navigate", url });
+	const watch = async (viewer: string, since?: number) => (await human({ action: "state", viewer, since })).state!;
+	let shown = await watch("a");
+	while (!shown.frame) shown = await watch("a");
+	// Until the page is still, then nobody waits for good.
+	for (let next = shown; next.frame; next = await watch("a", shown.revision)) shown = next;
+	assert.ok((await watch("b")).frame, "another pane has its own turn");
+	const waiting = Promise.all([1, 2, 3].map(() => watch("a", shown.revision)));
+	await human({
+		action: "evaluate",
+		script: "for (let i = 1; i < 6; i++) setTimeout(() => scrollTo(0, i * 40), i * 45)",
+	});
+	const frames = (await waiting).filter((state) => state.frame).map((state) => state.revision);
+	assert.ok(frames.length > 1, "a later request gets a later frame");
+	assert.equal(new Set(frames).size, frames.length);
+	const busy = human({
+		action: "evaluate",
+		script: "(() => { const end = Date.now() + 1500; while (Date.now() < end); })()",
+	});
+	const asked = performance.now();
+	await watch("a", shown.revision);
+	assert.ok(performance.now() - asked < 1000, "the page's own work holds no answer up");
+	await busy;
+});
+
 test("a pause blocks all project agents, interrupts pending actions and discards private diagnostics on resume", async (t) => {
 	const { url, run, human, state, evaluate } = await fixture(t);
 	await run({ action: "navigate", url });
@@ -146,7 +173,7 @@ test("a pause blocks all project agents, interrupts pending actions and discards
 	await human({ action: "pause" });
 	await pending;
 	assert.equal((await state()).control, "paused");
-	await assert.rejects(run({ action: "resume" }), /owner/);
+	await assert.rejects(run({ action: "resume" }), /people/);
 	await assert.rejects(run({ action: "screenshot" }), /paused/);
 	await assert.rejects(run({ action: "read" }, { conversation: "other" }), /paused/);
 	await human({ action: "evaluate", script: `console.error('private'); fetch('/private').then(r=>r.text())` });

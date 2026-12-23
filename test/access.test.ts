@@ -11,11 +11,11 @@ import {
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { callerKey, makeWorkspace, SessionAccess, Things } from "@earendil-works/pi-roam/v1/server";
 import { AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { ids, owner, person, ROOT_CONVERSATION, testServer, thingsStore } from "@earendil-works/pi-roam/v1/testing";
+import { ids, owner, person, ROOT_CONVERSATION, testServer } from "@earendil-works/pi-roam/v1/testing";
 import { browserScope } from "../access.ts";
 import { localServer } from "./plugin-root.ts";
 
-it("binds access to the owner's session and checks effective sharing on each call", async (t) => {
+it("lets in the session's own agent and whoever may message it, and checks that on each call", async (t) => {
 	const server = await testServer(localServer, context);
 	t.after(() => server.close(context));
 	const user = await owner(server, context);
@@ -57,10 +57,13 @@ it("binds access to the owner's session and checks effective sharing on each cal
 		folder: server.home,
 		conversation: `${session}:${ROOT_CONVERSATION}`,
 		agent: false,
+		files: true,
+		install: true,
 	};
+	const agentAccess = { ...expected, agent: true, install: false };
 	assert.deepEqual(await scope(user), expected);
-	assert.deepEqual(await scope(worker), { ...expected, agent: true });
-	const denied = /owner-only session/;
+	assert.deepEqual(await scope(worker), agentAccess);
+	const denied = /permission to message/;
 	const sub = ids.conversation("2");
 	await assert.rejects(scope(user, session, sub), denied);
 	const agentThing = await server.host.root(
@@ -75,7 +78,7 @@ it("binds access to the owner's session and checks effective sharing on each cal
 		context,
 		{ principal: worker },
 	);
-	assert.deepEqual(await scope(worker, session, sub), { ...expected, agent: true, conversation: `${session}:${sub}` });
+	assert.deepEqual(await scope(worker, session, sub), { ...agentAccess, conversation: `${session}:${sub}` });
 	await server.host.root(
 		async (ctx) => {
 			const agent = await ctx.get(AgentKind.contract, { workspace: session, thing: agentThing });
@@ -85,25 +88,20 @@ it("binds access to the owner's session and checks effective sharing on each cal
 		{ principal: user },
 	);
 	await assert.rejects(scope(worker, session, sub), denied);
-	assert.deepEqual(await scope(worker), { ...expected, agent: true });
+	assert.deepEqual(await scope(worker), agentAccess);
 	await assert.rejects(scope({ kind: "server" }), denied);
 	const other = await createSession(pi, false);
 	assert.equal((await scope(user, other)).project, other);
 	await assert.rejects(scope(worker, other), denied);
 
-	const store = await thingsStore(server.host, context);
-	const external = { workspace: session, party: { kind: "agent", session: other } as const, thing: agentThing };
-	await store.setRole({ ...external, role: "viewer", source: by, by }, context);
-	await assert.rejects(scope(worker), denied);
-	await store.unsetRole(external, context);
-	assert.deepEqual(await scope(worker), { ...expected, agent: true });
-
-	const guest = await person(server, { name: "Guest", in: [project.workspace], role: "viewer" }, context);
-	await assert.rejects(scope(user), denied);
-	await assert.rejects(scope(guest), denied);
-	await assert.rejects(scope(worker), denied);
-	const privateSession = await createSession(project.workspace, false);
-	assert.equal((await scope(user, privateSession)).project, project.workspace);
-	await person(server, { name: "Editor", in: [privateSession] }, context);
-	await assert.rejects(scope(user, privateSession), denied);
+	const add = (name: string, role: "viewer" | "participant" | "editor") =>
+		person(server, { name, in: [session], role }, context);
+	await assert.rejects(scope(await add("Viewer", "viewer")), denied);
+	const participant = await add("Participant", "participant");
+	assert.deepEqual(await scope(participant), { ...expected, files: false, install: false });
+	assert.deepEqual(await scope(await add("Editor", "editor")), { ...expected, install: false });
+	// Company changes nothing for those already here, and opens no other session.
+	assert.deepEqual(await scope(user), expected);
+	assert.deepEqual(await scope(worker), agentAccess);
+	await assert.rejects(scope(participant, other), denied);
 });

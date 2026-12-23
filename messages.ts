@@ -4,9 +4,9 @@ export const messages = browserPlugin.messages({
 	en: {
 		title: "Browser",
 		tools: "Browser tools",
-		note: "Control Chromium in a private conversation. Tabs share project sign-ins. Taking over pauses agent access for the entire project.",
+		note: "Control Chromium beside the conversation. Tabs share project sign-ins. Pausing Pi stops agents across the project.",
 		hidden: "Agents cannot control the browser.",
-		denied: "Browser requires an owner-only session with a local working folder.",
+		denied: "Browser requires permission to message this session and a working folder on This device.",
 		error: (reason: string) => reason,
 		tool: (label: string) => label,
 	},

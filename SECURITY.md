@@ -8,9 +8,9 @@ Do not attach real credentials, profiles, sign-in links, session transcripts or 
 
 ## What the plugin protects
 
-- **Session access.** The server checks the owner or the session's own worker, conversation membership, effective access to the session and agent, and a working folder on This device. A shared session must not gain browser access.
+- **Session access.** On each call the server checks that the caller is the session's own worker or a person who may message its agent (Participant or above), the conversation's membership and a working folder on This device. Viewers and other sessions' agents must not gain browser access. File transfers from the pane need hands-on access to This device; only the owner installs Chromium.
 - **Profiles and tabs.** Chromium runs on the Pi Roam server with its sandbox enabled. Projects have separate profiles. Conversations in the same project have separate tabs but intentionally share cookies and site storage.
-- **Pausing Pi.** The owner and agents use pages at the same time until the owner clicks **Pause Pi**. That blocks agent browser calls across the project until the owner resumes. Results still in flight must not reach the agent during a pause. The plugin discards private diagnostics on resume.
+- **Pausing Pi.** People and agents use pages at the same time until someone clicks **Pause Pi**. That blocks agent browser calls across the project until a person resumes. Results still in flight must not reach the agent during a pause. The plugin discards private diagnostics on resume.
 - **File transfers.** Browser uploads use regular files inside the working folder. Downloads require an existing destination directory inside it and must not overwrite existing files.
 
 Please report violations of these boundaries, including unexpected access to another conversation's tabs or private diagnostic data.

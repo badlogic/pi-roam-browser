@@ -1,13 +1,9 @@
 import {
 	type Ctx,
 	forbidden,
-	NO_THING,
-	type PersonId,
 	type PiRoamPrincipal,
 	type Reference,
 	type SessionId,
-	ShareList,
-	type ThingId,
 	until,
 	Workspace,
 } from "@earendil-works/pi-roam/v1";
@@ -17,45 +13,33 @@ import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { callerKey, SessionAccess, type Things, WorkspaceKindOf } from "@earendil-works/pi-roam/v1/server";
 import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import { messages } from "./messages.ts";
-import type { Scope } from "./protocol.ts";
+import type { Access } from "./protocol.ts";
 
 function denied() {
-	return forbidden("Browser requires an owner-only session with a local working folder.", {
+	return forbidden("Browser requires permission to message this session and a working folder on This device.", {
 		message: messages.message("denied"),
 	});
 }
 
-// Private only blocks inheritance, not direct grants or admins. ShareList includes both.
-async function checkShares(session: SessionId, thing: ThingId, owner: PersonId, ctx: Ctx<PiRoamPrincipal>) {
-	const share = await ctx.get(ShareList, { workspace: session, thing });
-	const { rows } = await until(share.list, (value) => value !== undefined, ctx);
-	if (!rows.some((row) => row.owner && row.party.kind === "person" && row.party.person === owner)) throw denied();
-	for (const { party } of rows) {
-		if (party.kind === "person" && party.person === owner) continue;
-		if (party.kind === "agent" && party.session === session) continue;
-		throw denied();
-	}
-}
-
-/** Resolve every command from the live session, never from browser or tool arguments. */
+/**
+ * Resolve every command from the live session, never from browser or tool arguments. Whoever may message the session's
+ * agent may use its browser: the agent does there what they ask, so keeping them from the pane would protect nothing.
+ */
 export async function browserScope(
 	things: Reference<typeof Things>,
 	session: SessionId,
 	conversation: ConversationKey,
 	ctx: Ctx<PiRoamPrincipal>,
-): Promise<Scope> {
+): Promise<Access> {
 	const principal = ctx.principal;
 	if (!principal || principal.kind === "server") throw denied();
 	if (principal.kind === "worker" && principal.session !== session) throw denied();
 	const owner = await things.owner({}, ctx);
-	if (principal.kind === "person" && principal.person !== owner) throw denied();
 
 	const caller = callerKey(principal);
 	const access = await ctx.get(SessionAccess, { session, callerKey: caller });
 	const answer = await until(access.answer, (value) => value !== undefined, ctx);
-	if (!answer?.ticks.includes("read")) throw denied();
-	await checkShares(session, NO_THING, owner, ctx);
-	await checkShares(session, answer.agentThing, owner, ctx);
+	if (!answer?.ticks.includes(principal.kind === "person" ? "send" : "read")) throw denied();
 
 	const place = await ctx.get(Workspace, { workspace: session });
 	const info = place.info.value;
@@ -78,7 +62,7 @@ export async function browserScope(
 	const location = own !== undefined ? own : primary !== undefined ? primary : agent.location.value;
 	if (!location) throw denied();
 	const machine = await things.answerOf({ workspace: session, thing: location.machine, callerKey: caller }, ctx);
-	if (machine?.kind !== ThisDevice.name || !machine.ticks.includes(principal.kind === "worker" ? "work" : "use")) {
+	if (machine?.kind !== ThisDevice.name || !machine.ticks.includes(principal.kind === "worker" ? "work" : "read")) {
 		throw denied();
 	}
 	ctx.abortSignal?.throwIfAborted();
@@ -87,5 +71,7 @@ export async function browserScope(
 		conversation: `${session}:${conversation}`,
 		folder: location.folder,
 		agent: principal.kind === "worker",
+		files: principal.kind === "worker" || machine.ticks.includes("use"),
+		install: principal.kind === "person" && principal.person === owner,
 	};
 }

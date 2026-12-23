@@ -7,7 +7,16 @@ import type { BrowserState, Command, Point, Reply, Scope, Viewport } from "./pro
 // Before a pane connects, agent-only tabs still need a deterministic viewport.
 const viewport = { width: 1280, height: 800 };
 const idleTimeout = 30 * 60 * 1000;
+// How long a pane's request waits for a frame before it answers without one: how late a pane without frames learns of
+// a pause, a new tab or Pi at work.
+const frameWaitMs = 250;
+// At most 30 frames a second for one pane: more costs bandwidth nobody sees.
+const frameIntervalMs = 33;
+const titleIntervalMs = 500;
 let revision = 0;
+
+/** What one mounted pane was sent of a tab, and its requests waiting for a newer frame, oldest first. */
+type Viewer = { served: number; at: number; waiting: ((frame: boolean) => void)[]; timer?: NodeJS.Timeout };
 
 class Tab {
 	readonly id = randomUUID();
@@ -19,6 +28,9 @@ class Tab {
 	revision = 0;
 	fitPane = true;
 	scroll?: Point;
+	title = "";
+	private titleAt = 0;
+	private readonly viewers = new Map<string, Viewer>();
 
 	constructor(page: Page, paused: () => boolean) {
 		this.page = page;
@@ -33,6 +45,52 @@ class Tab {
 		await this.page.setViewportSize({ width, height });
 		const session = await this.session;
 		await session?.send("Emulation.setVisibleSize", { width, height });
+	}
+
+	// A busy page answers late, so a pane's stream shows the last title known and never waits for it.
+	refreshTitle() {
+		if (performance.now() - this.titleAt < titleIntervalMs) return;
+		this.titleAt = performance.now();
+		void this.page.title().then(
+			(title) => {
+				this.title = title;
+			},
+			() => {},
+		);
+	}
+
+	/** Whether `id`'s request gets a frame it was not sent yet; waits for one up to `frameWaitMs`. */
+	next(id: string, since?: number): Promise<boolean> {
+		const viewer = this.viewers.get(id) ?? { served: 0, at: 0, waiting: [] };
+		this.viewers.set(id, viewer);
+		if (since === undefined) viewer.served = 0; // a new or recovered pane has nothing on screen
+		return new Promise((resolve) => {
+			const answer = (frame: boolean) => {
+				clearTimeout(timer);
+				resolve(frame);
+			};
+			const timer = setTimeout(() => {
+				viewer.waiting.splice(viewer.waiting.indexOf(answer), 1);
+				resolve(false);
+			}, frameWaitMs);
+			viewer.waiting.push(answer);
+			this.deliver(viewer);
+		});
+	}
+
+	private deliver(viewer: Viewer) {
+		if (viewer.timer || !viewer.waiting.length || !this.frame || viewer.served === this.revision) return;
+		const early = viewer.at + frameIntervalMs - performance.now();
+		if (early > 0) {
+			viewer.timer = setTimeout(() => {
+				viewer.timer = undefined;
+				this.deliver(viewer);
+			}, early);
+			return;
+		}
+		viewer.served = this.revision;
+		viewer.at = performance.now();
+		viewer.waiting.shift()!(true);
 	}
 
 	// Only encode frames for panes that are actively watching. CDP can keep
@@ -61,6 +119,7 @@ class Tab {
 			this.frame = data;
 			this.scroll = { x: metadata.scrollOffsetX, y: metadata.scrollOffsetY };
 			this.revision = ++revision;
+			for (const viewer of this.viewers.values()) this.deliver(viewer);
 		});
 		await session.send("Page.startScreencast", { format: "jpeg", quality: 80 });
 		return session;
@@ -68,6 +127,11 @@ class Tab {
 
 	stop() {
 		clearTimeout(this.timer);
+		for (const { timer, waiting } of this.viewers.values()) {
+			clearTimeout(timer);
+			for (const answer of waiting) answer(false);
+		}
+		this.viewers.clear();
 		void this.session?.then((session) => session.detach()).catch(() => {});
 		this.session = undefined;
 		this.frame = undefined;
@@ -79,8 +143,8 @@ class Tab {
 type Group = { tabs: Tab[]; active?: Tab; opening?: Promise<void>; agents: number };
 
 // A persistent Chromium profile can only be opened once. Conversations have
-// independent tab groups, but share authentication and the pause: the owner and agents use
-// the pages side by side until the owner pauses the agents.
+// independent tab groups, but share authentication and the pause: people and agents use
+// the pages side by side until someone pauses the agents.
 class Project {
 	private groups = new Map<string, Group>();
 	private context?: Promise<BrowserContext>;
@@ -152,25 +216,36 @@ class Project {
 		this.track(group, blank ?? (await context.newPage()));
 	}
 
-	private async state(group: Group, since?: number, watch = false): Promise<BrowserState> {
-		const active = group.active;
-		if (watch) await active?.watch();
-		const tabs = await Promise.all(
-			group.tabs.map(async (tab) => ({
-				id: tab.id,
-				title: await tab.page.title().catch(() => ""),
-				url: tab.page.url(),
-			})),
+	private async state(group: Group): Promise<BrowserState> {
+		await Promise.all(
+			group.tabs.map(async (tab) => {
+				tab.title = await tab.page.title().catch(() => "");
+			}),
 		);
+		return this.snapshot(group, false);
+	}
+
+	/** What a pane shows, with the newest frame it has not seen. */
+	private async watch(group: Group, since?: number, viewer?: string): Promise<BrowserState> {
+		const active = group.active;
+		await active?.watch();
+		for (const tab of group.tabs) tab.refreshTitle();
+		const frame = active && viewer ? await active.next(viewer, since) : active?.revision !== since;
+		// Another tab may have become active while this one waited.
+		return this.snapshot(group, frame && group.active === active);
+	}
+
+	private snapshot(group: Group, frame: boolean): BrowserState {
+		const active = group.active;
 		return {
-			tabs,
+			tabs: group.tabs.map((tab) => ({ id: tab.id, title: tab.title, url: tab.page.url() })),
 			active: active?.id ?? "",
 			fitPane: active?.fitPane ?? true,
 			viewport: active?.page.viewportSize() ?? viewport,
 			control: this.access.signal.aborted ? "paused" : group.agents ? "agent" : "idle",
 			revision: active?.revision ?? 0,
 			scroll: active?.scroll,
-			frame: watch && active?.revision !== since ? active?.frame : undefined,
+			frame: frame ? active?.frame : undefined,
 		};
 	}
 
@@ -178,7 +253,7 @@ class Project {
 		const { agent, conversation } = scope;
 		const { action } = command;
 		if (agent && ["state", "pause", "resume", "install", "fit"].includes(action))
-			throw new Error("This action is reserved for the browser owner");
+			throw new Error("This action is reserved for people");
 		if (this.closing) await this.closing;
 		const signal = agent ? this.access.signal : undefined;
 		signal?.throwIfAborted();
@@ -201,7 +276,7 @@ class Project {
 			return {};
 		}
 		if (action === "pause") {
-			this.access.abort(new Error("The owner paused Pi in this browser. Wait for them to resume."));
+			this.access.abort(new Error("Pi is paused in this browser. Wait for a person to resume it."));
 			return {};
 		}
 		const group: Group = this.groups.get(conversation) ?? { tabs: [], agents: 0 };
@@ -226,7 +301,7 @@ class Project {
 		} finally {
 			if (agent) group.agents--;
 			// Never deliver an answer (including an error containing page content)
-			// from an operation that was still in flight when the owner paused.
+			// from an operation that was still in flight when someone paused.
 			signal?.throwIfAborted();
 		}
 	}
@@ -234,7 +309,7 @@ class Project {
 	private async act(group: Group, command: Command, folder: string, signal?: AbortSignal): Promise<Reply> {
 		if (command.action === "state") {
 			if (group.active?.fitPane && command.pane) await group.active.resize(command.pane);
-			return { state: await this.state(group, command.since, true) };
+			return { state: await this.watch(group, command.since, command.viewer) };
 		}
 		if (command.action === "tabs") return { result: await this.state(group) };
 		if (command.action === "switch" || command.action === "close") {

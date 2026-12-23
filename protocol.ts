@@ -1,6 +1,8 @@
 import { int, lit, num, obj, oneOf, opt, type Static, str, union } from "@earendil-works/pi-roam/v1";
 
 export type Scope = { project: string; conversation: string; folder: string; agent: boolean };
+/** A caller's scope, and what it may do beyond using the pages. */
+export type Access = Scope & { /** Moves files between pages and the folder. */ files: boolean; install: boolean };
 export type Point = { x: number; y: number };
 export type Viewport = { width: number; height: number };
 export type Region = Point & Viewport;
@@ -52,7 +54,13 @@ export const parameters = {
 } as const;
 
 export const Command = union([
-	obj({ action: lit("state"), since: opt(int()), pane: opt(obj(parameters.resize)) }),
+	// With `viewer` (one mounted pane) the answer waits for that pane's next frame, each frame answering one request.
+	obj({
+		action: lit("state"),
+		since: opt(int()),
+		pane: opt(obj(parameters.resize)),
+		viewer: opt(str({ min: 1, max: 64 })),
+	}),
 	obj({ action: oneOf("install", "pause", "resume", "fit") }),
 	obj({ action: lit("annotate"), ...position, width: opt(num()), height: opt(num()) }),
 	obj({ action: oneOf("back", "forward", "reload", "tabs", "screenshot", "read") }),
@@ -80,7 +88,7 @@ export type BrowserState = {
 	active: string;
 	fitPane: boolean;
 	viewport: Viewport;
-	/** Who acts now: `agent` while one of its calls runs, `paused` while the owner keeps agents out. */
+	/** Who acts now: `agent` while one of its calls runs, `paused` while a person keeps agents out. */
 	control: "agent" | "paused" | "idle";
 	revision: number;
 	frame?: string;

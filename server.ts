@@ -43,10 +43,12 @@ export default defineFacet((host) => {
 					if (!engine) throw invalid("args", "Browser is not ready");
 					try {
 						if (command.action === "install") {
-							if (scope.agent) throw new Error("Only the owner can install Chromium.");
+							if (!scope.install) throw new Error("Only the owner can install Chromium.");
 							installer.start();
 							return JSON.stringify({ installation: installer.required });
 						}
+						if ((command.action === "upload" || command.action === "download") && !scope.files)
+							throw new Error("File transfer needs hands-on access to This device.");
 						const installation = installer.required;
 						if (installation) return JSON.stringify({ installation });
 						return JSON.stringify(await engine.run(scope, command));

@@ -14,7 +14,7 @@ In **Plugins → Add plugin**, paste the following source, review it and install
 git:github.com/rolandkakonyi/pi-roam-browser@main
 ```
 
-Open an owner-only session with a working folder on **This device**, then choose **+ → Browser**. Select **Install Chromium** if prompted. The plugin downloads Playwright's matching Chromium build on the Pi Roam server. It doesn't use your personal Chrome profile.
+Open a session with a working folder on **This device**, then choose **+ → Browser**. Select **Install Chromium** if prompted. The plugin downloads Playwright's matching Chromium build on the Pi Roam server. It doesn't use your personal Chrome profile.
 
 - **Requirements:** Pi Roam 1.10 or later in the 1.x series, network access for installation, and a host that supports sandboxed Chromium. For Linux setup, see [Contributing](CONTRIBUTING.md#run-locally).
 - **Updates:** `@main` follows the branch when you update the plugin. To pin a release, replace `@main` with a [published tag](https://github.com/rolandkakonyi/pi-roam-browser/releases). Install only sources you trust: plugin code runs on the server.
@@ -38,6 +38,8 @@ Drag the divider to change the page's actual viewport. Click the dimensions for 
 <img src="docs/browser.png" width="800" alt="The Mobile preset shows a 390 by 844 CSS pixel viewport beside the agent's layout review.">
 
 ## Before you sign in
+
+**Everyone who may message the session can use its browser,** with the project's sign-ins: they could ask Pi to do the same. Viewers can't. Moving files from the pane needs hands-on access to This device, and only the owner installs Chromium.
 
 **Use test accounts.** Conversations have separate tabs but share a project's sign-ins and site storage. The conversation picker switches between the main agent and its subagents. A session without a project has its own profile. After 30 minutes without interaction Chromium closes, discarding tabs but keeping site data in `rolandkakonyi.browser/` under Pi's data directory.
 

@@ -1,10 +1,15 @@
+import { uuidv7 } from "@earendil-works/pi-roam/v1";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { BrowserState, Command, Reply, Viewport } from "./protocol.ts";
 
 export type Run = (command: Command) => Promise<Reply>;
 
+// Requests for frames, and scrolls, under way at once: a round trip then delays each, but doesn't space them out.
+const lanes = 3;
+
 export function useBrowser(run: Run) {
 	const pane = useRef<HTMLDivElement>(null);
+	const [viewer] = useState(() => uuidv7());
 	const [state, setState] = useState<BrowserState>();
 	const [installation, setInstallation] = useState<string>();
 	const [installing, setInstalling] = useState(false);
@@ -16,14 +21,14 @@ export function useBrowser(run: Run) {
 	const poll = useEffectEvent((since?: number) => {
 		const size = pendingSize.current;
 		pendingSize.current = undefined;
-		return run({ action: "state", since, pane: size });
+		return run({ action: "state", since, pane: size, viewer });
 	});
 	useEffect(() => {
 		let closed = false;
-		let timer: ReturnType<typeof setTimeout>;
+		const timers: ReturnType<typeof setTimeout>[] = [];
 		let previous: BrowserState | undefined;
-		// Only one frame in flight. A hidden tab should neither stream nor keep the browser alive.
-		async function tick() {
+		// The server answers each request with the next frame. A hidden tab should neither stream nor keep the browser alive.
+		async function tick(lane: number) {
 			const start = performance.now();
 			let interval = 250;
 			if (!document.hidden && pane.current?.checkVisibility?.() !== false) {
@@ -34,13 +39,18 @@ export function useBrowser(run: Run) {
 					setInstallation(reply.installation);
 					let next = reply.state;
 					if (next?.active) {
-						interval = 1000 / 15;
-						if (
-							next.frame === undefined &&
-							next.active === previous?.active &&
-							next.revision === previous.revision
-						)
-							next = { ...next, frame: previous.frame };
+						interval = 1000 / 60;
+						if (next.active === previous?.active && previous.frame) {
+							// Answers may overtake each other: never step back to an older frame.
+							if (next.frame === undefined || next.revision < previous.revision)
+								next = {
+									...next,
+									frame: previous.frame,
+									revision: previous.revision,
+									scroll: previous.scroll,
+									viewport: previous.viewport,
+								};
+						}
 					}
 					setState(next);
 					previous = next;
@@ -52,12 +62,12 @@ export function useBrowser(run: Run) {
 					setConnectionError(String(reason));
 				}
 			}
-			timer = setTimeout(tick, Math.max(0, interval - (performance.now() - start)));
+			timers[lane] = setTimeout(tick, Math.max(0, interval - (performance.now() - start)), lane);
 		}
-		void tick();
+		for (let lane = 0; lane < lanes; lane++) void tick(lane);
 		return () => {
 			closed = true;
-			clearTimeout(timer);
+			for (const timer of timers) clearTimeout(timer);
 		};
 	}, []);
 
@@ -76,6 +86,7 @@ export function useBrowser(run: Run) {
 	// Keep down, up and the typing after them in order.
 	const queue = useRef(Promise.resolve());
 	const waiting = useRef<{ command: Command }>(undefined);
+	const scrolls = useRef(new Set<Promise<void>>());
 	function act(command: Command, done?: (reply: Reply) => void) {
 		// Coalesce consecutive moves, and consecutive scrolls at one place, behind a slow round trip, never across a
 		// click or key.
@@ -91,13 +102,25 @@ export function useBrowser(run: Run) {
 		}
 		const entry = { command };
 		waiting.current = moving || command.action === "scroll" ? entry : undefined;
-		queue.current = queue.current
-			.then(async () => {
-				if (waiting.current === entry) waiting.current = undefined;
+		async function send() {
+			if (waiting.current === entry) waiting.current = undefined;
+			try {
 				const reply = await run(entry.command);
 				done?.(reply);
-			})
-			.catch((reason) => setError(String(reason)));
+			} catch (reason) {
+				setError(String(reason));
+			}
+		}
+		queue.current = queue.current.then(async () => {
+			if (command.action !== "scroll") {
+				await Promise.all(scrolls.current);
+				return send();
+			}
+			// Scrolls add up in any order, so a few may be under way at once; whatever follows waits for them all.
+			while (scrolls.current.size >= lanes) await Promise.race(scrolls.current);
+			const sent = send().finally(() => scrolls.current.delete(sent));
+			scrolls.current.add(sent);
+		});
 	}
 	return { pane, pendingSize, state, installation, installing, install, act, error, setError, connectionError };
 }
