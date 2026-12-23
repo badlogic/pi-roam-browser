@@ -40,16 +40,11 @@ export function useBrowser(run: Run) {
 					let next = reply.state;
 					if (next?.active) {
 						interval = 1000 / 60;
-						if (next.active === previous?.active && previous.frame) {
-							// Answers may overtake each other: never step back to an older frame.
-							if (next.frame === undefined || next.revision < previous.revision)
-								next = {
-									...next,
-									frame: previous.frame,
-									revision: previous.revision,
-									scroll: previous.scroll,
-									viewport: previous.viewport,
-								};
+						if (next.active === previous?.active) {
+							// Answers may overtake each other: an older one says nothing new (0: the stream just restarted).
+							if (next.revision && next.revision < previous.revision) next = previous;
+							else if (next.frame === undefined)
+								next = { ...next, frame: previous.frame, revision: previous.revision };
 						}
 					}
 					setState(next);
