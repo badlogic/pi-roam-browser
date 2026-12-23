@@ -44,6 +44,19 @@ async function fixture(t: TestContext, idle?: number) {
 	return { url, run, human, evaluate, state, engine, folder, root };
 }
 
+/** The pixels of a JPEG or lossy WebP picture. */
+function pixels(data: Uint8Array): [number, number] {
+	const bytes = Buffer.from(data);
+	if (format(bytes) === "webp") {
+		const extended = bytes.toString("latin1", 12, 16) === "VP8X";
+		if (extended) return [bytes.readUIntLE(24, 3) + 1, bytes.readUIntLE(27, 3) + 1];
+		return [bytes.readUInt16LE(26) & 0x3fff, bytes.readUInt16LE(28) & 0x3fff];
+	}
+	let at = 2;
+	while (bytes[at + 1] < 0xc0 || bytes[at + 1] > 0xc3) at += 2 + bytes.readUInt16BE(at + 2);
+	return [bytes.readUInt16BE(at + 7), bytes.readUInt16BE(at + 5)];
+}
+
 const format = (frame: Uint8Array) => (frame[0] === 0xff ? "jpeg" : "webp");
 
 async function until(state: () => Promise<BrowserState>, matches: (snapshot: BrowserState) => boolean) {
@@ -70,6 +83,34 @@ test("pane measurements resize automatic tabs without pausing or replacing an ag
 	assert.deepEqual((await human({ action: "state", pane })).state!.viewport, pane);
 	await run({ action: "switch", tab: first.active });
 	assert.equal((await human({ action: "state", pane })).state!.fitPane, false);
+});
+
+test("a still page is drawn at the density of the pane's screen, screenshots at one pixel per CSS pixel", async (t) => {
+	const { url, human, run, state, evaluate } = await fixture(t);
+	const pane = { width: 500, height: 700 };
+	await run({ action: "navigate", url });
+	const sharp = (width: number, height: number) =>
+		until(
+			state,
+			({ frame }) => !!frame && format(frame) === "webp" && String(pixels(frame)) === `${width},${height}`,
+		);
+	const screenshot = async () => pixels(Buffer.from((await run({ action: "screenshot" })).screenshot!, "base64"));
+	await human({ action: "state", pane, scale: 2 });
+	await sharp(1000, 1400);
+	assert.deepEqual(await evaluate("[devicePixelRatio, innerWidth, innerHeight]"), [2, 500, 700]);
+	await run({ action: "scroll", dx: 0, dy: 200 });
+	await until(state, (s) => s.scroll?.y === 200);
+	assert.deepEqual(await screenshot(), [500, 700]);
+	assert.equal(await evaluate("devicePixelRatio"), 2);
+	await human({ action: "state", scale: 3 }); // the window moved to another screen: nothing on the page changes
+	await sharp(1500, 2100);
+	await run({ action: "resize", width: 375, height: 720 });
+	await sharp(1125, 2160);
+	assert.deepEqual(await screenshot(), [375, 720]);
+	await run({ action: "navigate", url: `${url}two` });
+	assert.equal(await evaluate("devicePixelRatio"), 3);
+	await human({ action: "state", scale: 1 });
+	await sharp(375, 720);
 });
 
 test("Chromium renders revisioned frames, accepts input and captures matching DOM, style and region data", async (t) => {

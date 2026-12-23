@@ -255,6 +255,11 @@ document.addEventListener("selectionchange", report);
 		const screen = page.getByRole("application", { name: "Interactive browser" });
 		await waitForFit(page);
 		const box = (await screen.boundingBox())!;
+		// A still page has as many pixels as this phone's screen shows.
+		await page.waitForFunction(() => {
+			const image = document.querySelector<HTMLImageElement>('img[alt="Browser page"]')!;
+			return Math.abs(image.naturalWidth - image.getBoundingClientRect().width * 2) <= 2;
+		});
 		const x = box.x + box.width / 2;
 		const y = box.y + box.height / 2;
 		const touches = await page.context().newCDPSession(page);

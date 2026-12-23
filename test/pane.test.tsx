@@ -29,11 +29,14 @@ const initial: BrowserState = {
 
 async function render() {
 	const commands: Command[] = [];
+	const scales: number[] = [];
 	const batches: { notes: Annotation[]; message: string }[] = [];
 	const state = { ...initial };
 	async function run(command: Command): Promise<Reply> {
-		if (command.action === "state")
+		if (command.action === "state") {
+			if (command.scale) scales.push(command.scale);
 			return { state: { ...state, frame: command.since === state.revision ? undefined : state.frame } };
+		}
 		commands.push(command);
 		switch (command.action) {
 			case "pause":
@@ -71,7 +74,7 @@ async function render() {
 		fireEvent.pointerDown(surface, { clientX: x, clientY: y });
 		fireEvent.pointerUp(surface, { clientX: x2, clientY: y2 });
 	}
-	return { commands, batches, surface, select, state };
+	return { commands, scales, batches, surface, select, state };
 }
 
 async function click(name: string) {
@@ -106,6 +109,24 @@ it("leaves Pi's hover alone while it acts; forwards scaled clicks, text, keys an
 		{ action: "pause" },
 		{ action: "resume" },
 	]);
+});
+
+it("tells the browser the screen's density, at most 3, and again when it changes", async (t) => {
+	const queries: EventTarget[] = [];
+	const { devicePixelRatio, matchMedia } = window;
+	t.after(() => Object.assign(window, { devicePixelRatio, matchMedia }));
+	Object.assign(window, {
+		devicePixelRatio: 2,
+		matchMedia: () => {
+			queries.push(new window.EventTarget());
+			return queries.at(-1);
+		},
+	});
+	const { scales } = await render();
+	await waitFor(() => assert.deepEqual(scales, [2]));
+	Object.assign(window, { devicePixelRatio: 4 });
+	queries.at(-1)!.dispatchEvent(new window.Event("change"));
+	await waitFor(() => assert.deepEqual(scales, [2, 3]));
 });
 
 /** Touches the page as fingers do. The stage takes them, so its size and the page's are what jsdom lacks. */

@@ -1,4 +1,12 @@
-import { type KeyboardEvent, type PointerEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import {
+	type KeyboardEvent,
+	type PointerEvent,
+	type ReactNode,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import styles from "./pane.module.css";
 import type { Command, Point, Region, Viewport } from "./protocol.ts";
 import { pagePoint, useTouch } from "./touch.ts";
@@ -7,6 +15,7 @@ type ScreenProps = {
 	frame: Uint8Array<ArrayBuffer>;
 	viewport: Viewport;
 	pendingSize?: React.RefObject<Viewport | undefined>;
+	pendingScale: React.RefObject<number | undefined>;
 	mode: "annotate" | "inspect" | undefined;
 	/** Whether the mouse hovers on the page: not while Pi acts there, whose own hovering it would undo. */
 	hover: boolean;
@@ -36,7 +45,7 @@ function keyCommand(event: KeyboardEvent): Command | undefined {
 	return { action: "key", key: chord.filter(Boolean).join("+") };
 }
 
-export function Screen({ frame, viewport, pendingSize, mode, hover, action, children }: ScreenProps) {
+export function Screen({ frame, viewport, pendingSize, pendingScale, mode, hover, action, children }: ScreenProps) {
 	const stage = useRef<HTMLDivElement>(null);
 	const surface = useRef<HTMLDivElement>(null);
 	const image = useRef<HTMLImageElement>(null);
@@ -61,6 +70,18 @@ export function Screen({ frame, viewport, pendingSize, mode, hover, action, chil
 			if (pendingSize) pendingSize.current = undefined;
 		};
 	}, [pendingSize]);
+	// The density changes when the window moves to another screen or its zoom changes.
+	useEffect(() => {
+		let query: MediaQueryList;
+		function measure() {
+			query?.removeEventListener("change", measure);
+			pendingScale.current = Math.min(3, Math.max(1, devicePixelRatio));
+			query = matchMedia(`(resolution: ${devicePixelRatio}dppx)`);
+			query.addEventListener("change", measure);
+		}
+		measure();
+		return () => query.removeEventListener("change", measure);
+	}, [pendingScale]);
 	const start = useRef<Point | null>(null);
 	const [selection, setSelection] = useState<Region>();
 	function press(

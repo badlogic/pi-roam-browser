@@ -10,6 +10,7 @@
 
 ### Fixed
 
+- A still page is sharp on a high-density screen: it is drawn at the pane's `devicePixelRatio`, up to 3, and follows the window to another screen. With several panes, the one opened or changed last decides. Screenshots keep one pixel per CSS pixel.
 - On a touch screen a swipe scrolls the page and a pinch zooms, instead of both selecting text. A tap clicks; holding, then dragging presses the mouse button.
 
 ## [0.1.0]

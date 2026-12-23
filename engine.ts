@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { BrowserContext, CDPSession, chromium, Page } from "playwright";
-import { diagnostics, pageAction } from "./browser-page.ts";
+import { capture, diagnostics, pageAction } from "./browser-page.ts";
 import type { BrowserState, Command, Point, Reply, Scope, Viewport } from "./protocol.ts";
 
 // Before a pane connects, agent-only tabs still need a deterministic viewport.
@@ -44,6 +44,8 @@ class Tab {
 	private still?: NodeJS.Timeout;
 	private late?: NodeJS.Timeout;
 	private sharpening = false;
+	/** Device pixels per CSS pixel while a pane watches. */
+	private scale = 1;
 
 	constructor(page: Page, paused: () => boolean) {
 		this.page = page;
@@ -58,6 +60,40 @@ class Tab {
 		await this.page.setViewportSize({ width, height });
 		const session = await this.session;
 		await session?.send("Emulation.setVisibleSize", { width, height });
+		if (session) await this.emulateScale(session); // Playwright's resize went back to 1
+	}
+
+	/** Draws the page for a screen of this density. */
+	async rescale(scale: number) {
+		if (this.scale === scale) return;
+		this.scale = scale;
+		const session = await this.session;
+		if (!session) return;
+		await this.emulateScale(session);
+		// The stream stays at one pixel per CSS pixel, so it may not show a change.
+		void this.sharpen(session);
+	}
+
+	/** Takes a screenshot through the stream's session: with a clip, one from another session resets the density. */
+	async capture(signal?: AbortSignal) {
+		const streaming = await this.session;
+		if (streaming) return capture(this.page, streaming, this.scale, signal);
+		const session = await this.page.context().newCDPSession(this.page);
+		try {
+			return await capture(this.page, session, 1, signal);
+		} finally {
+			void session.detach().catch(() => {});
+			const started = await this.session; // a pane may have started watching meanwhile
+			if (started) await this.emulateScale(started);
+		}
+	}
+
+	private async emulateScale(session: CDPSession) {
+		await session.send("Emulation.setDeviceMetricsOverride", {
+			...(this.page.viewportSize() ?? viewport),
+			deviceScaleFactor: this.scale,
+			mobile: false,
+		});
 	}
 
 	// A busy page answers late, so a pane's stream shows the last title known and never waits for it.
@@ -120,6 +156,7 @@ class Tab {
 		// Chromium can clamp the backing window to 500 px while the page itself
 		// reports 390 px. Match the screencast surface to the input coordinate space.
 		await session.send("Emulation.setVisibleSize", this.page.viewportSize() ?? viewport);
+		await this.emulateScale(session);
 		session.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
 			void session.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
 			const size = this.page.viewportSize();
@@ -363,6 +400,7 @@ class Project {
 	private async act(group: Group, command: Command, folder: string, signal?: AbortSignal): Promise<Reply> {
 		if (command.action === "state") {
 			if (group.active?.fitPane && command.pane) await group.active.resize(command.pane);
+			if (command.scale) await group.active?.rescale(command.scale);
 			return { state: await this.watch(group, command.since, command.viewer) };
 		}
 		if (command.action === "tabs") return { result: await this.state(group) };
@@ -385,7 +423,7 @@ class Project {
 			tab.fitPane = false;
 			return { result: tab.page.viewportSize() };
 		}
-		return pageAction(tab.page, command, folder, signal);
+		return pageAction(tab.page, command, folder, () => tab.capture(signal), signal);
 	}
 }
 

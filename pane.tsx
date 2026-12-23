@@ -217,8 +217,19 @@ function Pin({
 }
 
 export function BrowserPane({ run, send }: BrowserProps) {
-	const { pane, pendingSize, state, installation, installing, install, act, error, setError, connectionError } =
-		useBrowser(run);
+	const {
+		pane,
+		pendingSize,
+		pendingScale,
+		state,
+		installation,
+		installing,
+		install,
+		act,
+		error,
+		setError,
+		connectionError,
+	} = useBrowser(run);
 	const [tool, setTool] = useState<Tool>();
 	const [output, setOutput] = useState<{ tab: string; tool: Tool; text: string }>();
 	const active = state?.active ?? "";
@@ -338,6 +349,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 							frame={state.frame}
 							viewport={state.viewport}
 							pendingSize={state.fitPane && !showNotes ? pendingSize : undefined}
+							pendingScale={pendingScale}
 							mode={showNotes ? "annotate" : tool === "elements" ? "inspect" : undefined}
 							action={interact}
 						>

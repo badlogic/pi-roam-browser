@@ -18,10 +18,13 @@ export function useBrowser(run: Run) {
 	// Piggyback the latest measurement on the next poll. Layout isn't a user action:
 	// it must not extend the idle timeout.
 	const pendingSize = useRef<Viewport | undefined>(undefined);
+	const pendingScale = useRef<number | undefined>(undefined);
 	const poll = useEffectEvent((since?: number) => {
 		const size = pendingSize.current;
+		const scale = pendingScale.current;
 		pendingSize.current = undefined;
-		return run({ action: "state", since, pane: size, viewer });
+		pendingScale.current = undefined;
+		return run({ action: "state", since, pane: size, scale, viewer });
 	});
 	useEffect(() => {
 		let closed = false;
@@ -117,5 +120,17 @@ export function useBrowser(run: Run) {
 			scrolls.current.add(sent);
 		});
 	}
-	return { pane, pendingSize, state, installation, installing, install, act, error, setError, connectionError };
+	return {
+		pane,
+		pendingSize,
+		pendingScale,
+		state,
+		installation,
+		installing,
+		install,
+		act,
+		error,
+		setError,
+		connectionError,
+	};
 }

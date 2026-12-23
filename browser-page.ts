@@ -2,7 +2,7 @@ import { createWriteStream } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
-import type { Page, Request } from "playwright";
+import type { CDPSession, Page, Request } from "playwright";
 import type { Command, Panel, Point, Region, Reply } from "./protocol.ts";
 
 // Track requests from their start, not just their response: a request made during
@@ -52,8 +52,20 @@ async function projectFile(folder: string, path: string, download: boolean) {
 	return file;
 }
 
-function capture(page: Page, signal?: AbortSignal) {
-	return page.screenshot({ type: "jpeg", quality: 85, signal }).then((image) => image.toString("base64"));
+/** The viewport as a JPEG, one pixel per CSS pixel. Playwright's own screenshot would reset the page's density. */
+export async function capture(page: Page, session: CDPSession, density: number, signal?: AbortSignal) {
+	const stop = AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]);
+	stop.throwIfAborted();
+	const stopped = new Promise<never>((_, reject) => {
+		stop.addEventListener("abort", () => reject(stop.reason), { once: true });
+	});
+	async function shoot() {
+		const { cssVisualViewport: view } = await session.send("Page.getLayoutMetrics");
+		const { width, height } = page.viewportSize()!;
+		const clip = { x: view.pageX, y: view.pageY, width, height, scale: 1 / density };
+		return (await session.send("Page.captureScreenshot", { format: "jpeg", quality: 85, clip })).data;
+	}
+	return Promise.race([shoot(), stopped]);
 }
 
 // Runs in the page. Return selected metadata rather than copying inputs or an entire DOM subtree.
@@ -111,7 +123,13 @@ function selectedRegion(point: Point & Partial<Region>, element?: Region): Regio
 	return element;
 }
 
-export async function pageAction(page: Page, command: Command, folder: string, signal?: AbortSignal): Promise<Reply> {
+export async function pageAction(
+	page: Page,
+	command: Command,
+	folder: string,
+	screenshot: () => Promise<string>,
+	signal?: AbortSignal,
+): Promise<Reply> {
 	const navigation = { waitUntil: "domcontentloaded", signal } as const;
 	switch (command.action) {
 		case "new":
@@ -163,7 +181,7 @@ export async function pageAction(page: Page, command: Command, folder: string, s
 		case "evaluate":
 			return { result: await page.evaluate(command.script) };
 		case "screenshot":
-			return { screenshot: await capture(page, signal) };
+			return { screenshot: await screenshot() };
 		case "read":
 			return { result: await page.ariaSnapshot({ signal }) };
 		case "inspect":
@@ -189,7 +207,7 @@ export async function pageAction(page: Page, command: Command, folder: string, s
 					viewport: page.viewportSize()!,
 					url: page.url(),
 					comment: "",
-					screenshot: await capture(page, signal),
+					screenshot: await screenshot(),
 				},
 			};
 		}

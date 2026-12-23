@@ -59,6 +59,8 @@ export const Command = union([
 		action: lit("state"),
 		since: opt(int()),
 		pane: opt(obj(parameters.resize)),
+		/** Device pixels per CSS pixel on the pane's screen. */
+		scale: opt(num({ min: 1, max: 3 })),
 		viewer: opt(str({ min: 1, max: 64 })),
 	}),
 	obj({ action: oneOf("install", "pause", "resume", "fit") }),
