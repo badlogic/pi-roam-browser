@@ -77,19 +77,25 @@ export function useBrowser(run: Run) {
 
 	// Keep the initial down/up and subsequent typing in order across the takeover round trip.
 	const queue = useRef(Promise.resolve());
-	const move = useRef<{ command: Command }>(undefined);
+	const waiting = useRef<{ command: Command }>(undefined);
 	function act(command: Command, done?: (reply: Reply) => void) {
-		// Coalesce consecutive moves behind a slow round trip, never across a click or key.
+		// Coalesce consecutive moves, and consecutive scrolls at one place, behind a slow round trip, never across a
+		// click or key.
 		const moving = command.action === "mouse" && command.event === "move";
-		if (moving && move.current) {
-			move.current.command = command;
+		const last = waiting.current?.command;
+		if (moving && last?.action === "mouse") {
+			waiting.current!.command = command;
+			return;
+		}
+		if (command.action === "scroll" && last?.action === "scroll" && last.x === command.x && last.y === command.y) {
+			waiting.current!.command = { ...command, dx: last.dx + command.dx, dy: last.dy + command.dy };
 			return;
 		}
 		const entry = { command };
-		move.current = moving ? entry : undefined;
+		waiting.current = moving || command.action === "scroll" ? entry : undefined;
 		queue.current = queue.current
 			.then(async () => {
-				if (move.current === entry) move.current = undefined;
+				if (waiting.current === entry) waiting.current = undefined;
 				const command = entry.command;
 				if (moving && !human.current) return;
 				if (command.action !== "resume" && !human.current) {

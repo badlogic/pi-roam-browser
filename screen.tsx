@@ -1,6 +1,7 @@
 import { type KeyboardEvent, type PointerEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import styles from "./pane.module.css";
 import type { Command, Point, Region, Viewport } from "./protocol.ts";
+import { pagePoint, useTouch } from "./touch.ts";
 
 type ScreenProps = {
 	frame: string;
@@ -11,18 +12,6 @@ type ScreenProps = {
 	action: (command: Command) => void;
 	children: ReactNode;
 };
-
-// Positions on the wire and in saved annotations are Chromium CSS pixels, not sidebar pixels.
-function point(event: PointerEvent | React.WheelEvent, viewport: Viewport): Point {
-	const box = event.currentTarget.getBoundingClientRect();
-	function pixel(offset: number, rendered: number, actual: number) {
-		return Math.max(0, Math.min(actual - 1, Math.floor((offset * actual) / rendered)));
-	}
-	return {
-		x: pixel(event.clientX - box.left, box.width, viewport.width),
-		y: pixel(event.clientY - box.top, box.height, viewport.height),
-	};
-}
 
 function rectangle(a: Point, b: Point): Region {
 	return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) };
@@ -48,6 +37,7 @@ function keyCommand(event: KeyboardEvent): Command | undefined {
 
 export function Screen({ frame, viewport, pendingSize, mode, human, action, children }: ScreenProps) {
 	const stage = useRef<HTMLDivElement>(null);
+	const surface = useRef<HTMLDivElement>(null);
 	const [height, setHeight] = useState<number>();
 	// Container query lengths can resolve to zero while Pi creates the split.
 	useLayoutEffect(() => {
@@ -66,18 +56,22 @@ export function Screen({ frame, viewport, pendingSize, mode, human, action, chil
 	}, [pendingSize]);
 	const start = useRef<Point | null>(null);
 	const [selection, setSelection] = useState<Region>();
-	function pointer(event: PointerEvent<HTMLDivElement>, phase: "down" | "move" | "up") {
+	function press(
+		phase: "down" | "move" | "up" | "cancel",
+		client: Point,
+		button: "left" | "middle" | "right" = "left",
+	) {
 		// Hover menus and tooltips should work without seizing control from Pi.
 		if (phase !== "down" && !start.current && !(human && !mode && phase === "move")) return;
-		const at = point(event, viewport);
+		const at = pagePoint(client, surface.current!, viewport);
 		if (phase === "down") {
-			event.currentTarget.focus({ preventScroll: true });
-			event.currentTarget.setPointerCapture?.(event.pointerId);
+			surface.current!.focus({ preventScroll: true });
 			start.current = at;
 		}
 		if (!mode) {
-			const button = event.button === 2 ? "right" : event.button === 1 ? "middle" : "left";
-			action({ action: "mouse", event: phase, ...at, button });
+			action({ action: "mouse", event: phase === "cancel" ? "up" : phase, ...at, button });
+		} else if (phase === "cancel") {
+			setSelection(undefined);
 		} else if (mode === "inspect") {
 			if (phase === "up") action({ action: "inspect", ...at });
 		} else {
@@ -87,19 +81,28 @@ export function Screen({ frame, viewport, pendingSize, mode, human, action, chil
 				setSelection(undefined);
 			} else setSelection(region);
 		}
-		if (phase === "up") start.current = null;
+		if (phase === "up" || phase === "cancel") start.current = null;
+	}
+	const { view, handlers } = useTouch({ stage, surface, viewport, picking: mode !== undefined, press, action });
+	function pointer(event: PointerEvent<HTMLDivElement>, phase: "down" | "move" | "up" | "cancel") {
+		if (event.pointerType === "touch") return; // the stage's handlers take fingers
+		if (phase === "down") event.currentTarget.setPointerCapture?.(event.pointerId);
+		const button = event.button === 2 ? "right" : event.button === 1 ? "middle" : "left";
+		press(phase, { x: event.clientX, y: event.clientY }, button);
 	}
 	return (
-		<div ref={stage} className={styles.stage}>
+		<div ref={stage} className={styles.stage} {...handlers}>
 			<div
 				className={styles.screen}
 				style={{
 					width: viewport.width * Math.min(1, (height || viewport.height) / viewport.height),
 					maxWidth: "100%",
 					aspectRatio: `${viewport.width}/${viewport.height}`,
+					transform: view.zoom > 1 ? `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` : undefined,
 				}}
 			>
 				<div
+					ref={surface}
 					role="application"
 					aria-label="Interactive browser"
 					// biome-ignore lint/a11y/noNoninteractiveTabindex: the streamed remote application receives keyboard input here.
@@ -109,15 +112,12 @@ export function Screen({ frame, viewport, pendingSize, mode, human, action, chil
 					onPointerDown={(e) => pointer(e, "down")}
 					onPointerMove={(e) => pointer(e, "move")}
 					onPointerUp={(e) => pointer(e, "up")}
-					onPointerCancel={(e) => {
-						if (!mode) pointer(e, "up");
-						start.current = null;
-						setSelection(undefined);
-					}}
+					onPointerCancel={(e) => pointer(e, "cancel")}
 					onContextMenu={(e) => e.preventDefault()}
 					onWheel={(e) => {
 						const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? viewport.height : 1;
-						action({ action: "scroll", ...point(e, viewport), dx: e.deltaX * scale, dy: e.deltaY * scale });
+						const at = pagePoint({ x: e.clientX, y: e.clientY }, e.currentTarget, viewport);
+						action({ action: "scroll", ...at, dx: e.deltaX * scale, dy: e.deltaY * scale });
 					}}
 					onKeyDown={(e) => {
 						if (mode) return;
