@@ -104,7 +104,7 @@ async function waitForFit(page: Page) {
 	});
 }
 
-it("opens an agent-controlled browser beside chat, suspends control and stages page feedback", async (t) => {
+it("opens an agent-controlled browser beside chat, shares it, pauses Pi and stages page feedback", async (t) => {
 	let probes = 0;
 	const site = createServer((request, response) => {
 		if (request.url === "/probe") {
@@ -150,12 +150,13 @@ it("opens an agent-controlled browser beside chat, suspends control and stages p
 		await waitForFit(page);
 		const after = await screen.boundingBox();
 		assert.notEqual(before?.height, after?.height);
-		await page.getByRole("button", { name: "Take over" }).waitFor();
 		await screen.click();
 		await page.locator(`input[aria-label="Address"][value="${url}/review"]`).waitFor();
 
 		// Run the same script before and after Resume; the fixture records the real side effect.
 		const resume = page.getByRole("button", { name: "Resume" });
+		assert.equal(await resume.count(), 0);
+		await page.getByRole("button", { name: "Pause Pi" }).click();
 		await resume.waitFor();
 		await ask(page, "Evaluate while paused", "First attempt complete");
 		assert.equal(probes, 0);

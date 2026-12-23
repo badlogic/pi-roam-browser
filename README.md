@@ -1,6 +1,6 @@
 # Pi Roam Browser
 
-Open a real Chromium tab beside your Pi Roam conversation. Ask Pi to try a workflow, take control when you need to, then point to the exact element you want changed.
+Open a real Chromium tab beside your Pi Roam conversation. Ask Pi to try a workflow, use the page yourself at the same time, then point to the exact element you want changed.
 
 ![In Pi Roam, a reviewer pins a comment to the Explore button, sends it to Pi, and sees the button change to View route.](docs/demo.gif)
 
@@ -25,8 +25,8 @@ Open an owner-only session with a working folder on **This device**, then choose
 
 Pi's browser tools open the pane without moving focus out of chat. You can also enter an HTTP(S) URL yourself. `localhost` means the machine running Pi Roam.
 
-- **Take control.** Click **Take over** or interact with the page. Pi's browser tools pause across the project until you click **Resume**. Closing the pane or sending feedback does not resume control.
-- **Use it on a phone.** Tap to click, swipe to scroll, pinch to zoom. Hold, then drag to select text or move something. Zooming only magnifies your view: it does not take control.
+- **Use it together.** You and Pi work on the same page at the same time: click, type and scroll whenever you like. To keep Pi out, for example while you type a password, click **Pause Pi**: its browser tools stop across the project until you click **Resume**, also when you close the pane.
+- **Use it on a phone.** Tap to click, swipe to scroll, pinch to zoom. Hold, then drag to select text or move something. Zooming only magnifies your view.
 - **Give feedback.** Select **Annotate**, click an element or drag over a region, and save a comment. Edit or remove numbered comments before **Send to Pi**. Send drafts before closing the pane or switching conversations.
 - **Inspect the page.** Open **Developer tools** for console messages, errors, network summaries or element inspection. Refresh to see new entries. Network summaries include URLs, not response bodies.
 - **Transfer files.** Enter a Playwright selector and a project-relative path. Upload a regular file or save a download to a new file in an existing directory inside the working folder.
@@ -43,7 +43,7 @@ Drag the divider to change the page's actual viewport. Click the dimensions for 
 
 **Check the whole screen before sending.** Each comment includes a full viewport JPEG, the URL, coordinates and available DOM and style details. Previously sent messages can be seen if you share the session later.
 
-Takeover pauses browser tools, not scripts already running or other tools such as the shell. Read the [security boundaries and private reporting instructions](SECURITY.md) before using authenticated sites.
+Unless you pause Pi, it can read everything you do in the page. **Pause Pi** stops browser tools, not scripts already running or other tools such as the shell. Read the [security boundaries and private reporting instructions](SECURITY.md) before using authenticated sites.
 
 ## Agent tools
 

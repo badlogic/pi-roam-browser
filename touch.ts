@@ -67,7 +67,7 @@ type TouchOptions = {
 
 /**
  * Fingers on the streamed page: tap to click, drag to scroll, hold then drag to press the mouse button, pinch to zoom.
- * Zooming magnifies the stream in this pane only, so it neither takes over from Pi nor changes the page.
+ * Zooming magnifies the stream in this pane only: the page doesn't change.
  */
 export function useTouch({ stage, surface, viewport, picking, press, action }: TouchOptions) {
 	// Kept with the page size it was made for: another size is another layout, where it would point somewhere arbitrary.
@@ -89,13 +89,16 @@ export function useTouch({ stage, surface, viewport, picking, press, action }: T
 		return view;
 	}
 
-	useEffect(
-		() => () => {
-			cancelAnimationFrame(fling.current);
+	useEffect(() => {
+		// A touch anywhere stops a coasting page, as on a phone.
+		const stop = () => cancelAnimationFrame(fling.current);
+		window.addEventListener("pointerdown", stop, true);
+		return () => {
+			window.removeEventListener("pointerdown", stop, true);
+			stop();
 			if (gesture.current.kind === "tap") clearTimeout(gesture.current.timer);
-		},
-		[],
-	);
+		};
+	}, []);
 
 	// Move a magnified page first; what is left past its edge scrolls the remote page.
 	function drag(at: Point, delta: Point) {
@@ -140,7 +143,6 @@ export function useTouch({ stage, surface, viewport, picking, press, action }: T
 	function down(event: PointerEvent<HTMLDivElement>) {
 		// A comment's pin is a button of its own.
 		if (event.pointerType !== "touch" || (event.target as Element).closest("button")) return;
-		cancelAnimationFrame(fling.current);
 		const client = { x: event.clientX, y: event.clientY };
 		event.currentTarget.setPointerCapture?.(event.pointerId);
 		fingers.current.set(event.pointerId, client);

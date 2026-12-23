@@ -1,6 +1,6 @@
 # Contributing to Pi Roam Browser
 
-Use [Issues](https://github.com/rolandkakonyi/pi-roam-browser/issues) for bugs and proposals. For a security concern, [report privately](SECURITY.md). Discuss broad changes to profile sharing, agent permissions or takeover before implementing them.
+Use [Issues](https://github.com/rolandkakonyi/pi-roam-browser/issues) for bugs and proposals. For a security concern, [report privately](SECURITY.md). Discuss broad changes to profile sharing, agent permissions or pausing before implementing them.
 
 ## Run locally
 
@@ -23,7 +23,7 @@ The tests use disposable profiles, loopback sites and a scripted model. They do 
 
 - `pane.tsx`, `screen.tsx` and `use-browser.ts`: controls, pointer coordinates and frame polling.
 - `access.ts` and `server.ts`: caller authorization and the server-side entry point.
-- `engine.ts` and `browser-page.ts`: profile lifetime, tab isolation, takeover and Playwright actions.
+- `engine.ts` and `browser-page.ts`: profile lifetime, tab isolation, pausing and Playwright actions.
 - `protocol.ts`, `contract.ts` and `worker.ts`: command schemas and agent tools.
 
 Keep pull requests focused. Describe the behavior someone can reproduce, cover it with a regression test when practical, and include the checks you ran. Use synthetic data for screenshots and remove local paths, private URLs and sign-in information. Changes to user-facing behavior belong in the README and the unreleased section of the changelog.

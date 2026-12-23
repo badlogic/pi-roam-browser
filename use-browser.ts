@@ -6,13 +6,12 @@ export type Run = (command: Command) => Promise<Reply>;
 export function useBrowser(run: Run) {
 	const pane = useRef<HTMLDivElement>(null);
 	const [state, setState] = useState<BrowserState>();
-	const human = useRef(false);
 	const [installation, setInstallation] = useState<string>();
 	const [installing, setInstalling] = useState(false);
 	const [error, setError] = useState("");
 	const [connectionError, setConnectionError] = useState("");
 	// Piggyback the latest measurement on the next poll. Layout isn't a user action:
-	// it must neither take over from the agent nor extend the idle timeout.
+	// it must not extend the idle timeout.
 	const pendingSize = useRef<Viewport | undefined>(undefined);
 	const poll = useEffectEvent((since?: number) => {
 		const size = pendingSize.current;
@@ -34,7 +33,6 @@ export function useBrowser(run: Run) {
 					setConnectionError("");
 					setInstallation(reply.installation);
 					let next = reply.state;
-					human.current = next?.control === "human";
 					if (next?.active) {
 						interval = 1000 / 15;
 						if (
@@ -75,7 +73,7 @@ export function useBrowser(run: Run) {
 		}
 	}
 
-	// Keep the initial down/up and subsequent typing in order across the takeover round trip.
+	// Keep down, up and the typing after them in order.
 	const queue = useRef(Promise.resolve());
 	const waiting = useRef<{ command: Command }>(undefined);
 	function act(command: Command, done?: (reply: Reply) => void) {
@@ -96,15 +94,7 @@ export function useBrowser(run: Run) {
 		queue.current = queue.current
 			.then(async () => {
 				if (waiting.current === entry) waiting.current = undefined;
-				const command = entry.command;
-				if (moving && !human.current) return;
-				if (command.action !== "resume" && !human.current) {
-					await run({ action: "takeover" });
-					human.current = true;
-				}
-				if (command.action === "takeover") return;
-				const reply = await run(command);
-				if (command.action === "resume") human.current = false;
+				const reply = await run(entry.command);
 				done?.(reply);
 			})
 			.catch((reason) => setError(String(reason)));

@@ -53,7 +53,7 @@ export const parameters = {
 
 export const Command = union([
 	obj({ action: lit("state"), since: opt(int()), pane: opt(obj(parameters.resize)) }),
-	obj({ action: oneOf("install", "takeover", "resume", "fit") }),
+	obj({ action: oneOf("install", "pause", "resume", "fit") }),
 	obj({ action: lit("annotate"), ...position, width: opt(num()), height: opt(num()) }),
 	obj({ action: oneOf("back", "forward", "reload", "tabs", "screenshot", "read") }),
 	obj({ action: lit("new"), ...parameters.new }),
@@ -80,7 +80,8 @@ export type BrowserState = {
 	active: string;
 	fitPane: boolean;
 	viewport: Viewport;
-	control: "agent" | "human" | "idle";
+	/** Who acts now: `agent` while one of its calls runs, `paused` while the owner keeps agents out. */
+	control: "agent" | "paused" | "idle";
 	revision: number;
 	frame?: string;
 };

@@ -79,7 +79,8 @@ class Tab {
 type Group = { tabs: Tab[]; active?: Tab; opening?: Promise<void>; agents: number };
 
 // A persistent Chromium profile can only be opened once. Conversations have
-// independent tab groups, but share authentication and the human takeover gate.
+// independent tab groups, but share authentication and the pause: the owner and agents use
+// the pages side by side until the owner pauses the agents.
 class Project {
 	private groups = new Map<string, Group>();
 	private context?: Promise<BrowserContext>;
@@ -166,7 +167,7 @@ class Project {
 			active: active?.id ?? "",
 			fitPane: active?.fitPane ?? true,
 			viewport: active?.page.viewportSize() ?? viewport,
-			control: this.access.signal.aborted ? "human" : group.agents ? "agent" : "idle",
+			control: this.access.signal.aborted ? "paused" : group.agents ? "agent" : "idle",
 			revision: active?.revision ?? 0,
 			scroll: active?.scroll,
 			frame: watch && active?.revision !== since ? active?.frame : undefined,
@@ -176,7 +177,7 @@ class Project {
 	async run(scope: Scope, command: Command): Promise<Reply> {
 		const { agent, conversation } = scope;
 		const { action } = command;
-		if (agent && ["state", "takeover", "resume", "install", "fit"].includes(action))
+		if (agent && ["state", "pause", "resume", "install", "fit"].includes(action))
 			throw new Error("This action is reserved for the browser owner");
 		if (this.closing) await this.closing;
 		const signal = agent ? this.access.signal : undefined;
@@ -199,9 +200,10 @@ class Project {
 			}
 			return {};
 		}
-		if (!agent && !poll && action !== "tabs")
-			this.access.abort(new Error("Browser under human control. Wait for the owner to resume."));
-		if (action === "takeover") return {};
+		if (action === "pause") {
+			this.access.abort(new Error("The owner paused Pi in this browser. Wait for them to resume."));
+			return {};
+		}
 		const group: Group = this.groups.get(conversation) ?? { tabs: [], agents: 0 };
 		if (this.expired && poll) return command.action === "state" ? { state: await this.state(group) } : { result: [] };
 		this.expired = false;
@@ -224,7 +226,7 @@ class Project {
 		} finally {
 			if (agent) group.agents--;
 			// Never deliver an answer (including an error containing page content)
-			// from an operation that was still in flight when the user took over.
+			// from an operation that was still in flight when the owner paused.
 			signal?.throwIfAborted();
 		}
 	}

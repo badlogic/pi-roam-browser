@@ -97,10 +97,7 @@ function Navigation({ state, act }: { state: BrowserState; act: Action }) {
 					inputMode="url"
 					value={draft ?? (tab?.url === "about:blank" ? "" : (tab?.url ?? ""))}
 					onChange={(e) => setDraft(e.target.value)}
-					onFocus={(e) => {
-						e.target.select();
-						act({ action: "takeover" });
-					}}
+					onFocus={(e) => e.target.select()}
 					onKeyDown={(e) => {
 						if (e.key === "Escape") {
 							setDraft(undefined);
@@ -234,7 +231,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 	const serial = useRef(0);
 	const dev = tool === "console" || tool === "errors" || tool === "network" || tool === "elements";
 	const showNotes = tool === "annotate";
-	const human = state?.control === "human";
+	const paused = state?.control === "paused";
 	const size = state && `${state.viewport.width} × ${state.viewport.height}`;
 	function open(next?: Tool) {
 		setTool(next);
@@ -243,7 +240,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 			act({ action: "diagnostics", panel: next }, (reply) =>
 				setOutput({ tab: active, tool: next, text: Array.isArray(reply.result) ? reply.result.join("\n") : "" }),
 			);
-		} else if (next) act({ action: "takeover" });
+		}
 	}
 	function interact(command: Command) {
 		if (command.action === "annotate" && (draft || sending)) return;
@@ -299,10 +296,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 							title="Responsive mode"
 							aria-label="Responsive mode"
 							aria-pressed={responsive}
-							onClick={() => {
-								setResponsive(!responsive);
-								act({ action: "takeover" });
-							}}
+							onClick={() => setResponsive(!responsive)}
 						>
 							<ComputerIcon size={16} />
 							{size}
@@ -340,7 +334,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 					{state.frame && state.active ? (
 						<Screen
 							key={state.active}
-							human={human}
+							hover={state.control !== "agent"}
 							frame={state.frame}
 							viewport={state.viewport}
 							pendingSize={state.fitPane && !showNotes ? pendingSize : undefined}
@@ -460,23 +454,19 @@ export function BrowserPane({ run, send }: BrowserProps) {
 					)}
 					<div className={styles.status} data-control={state.control}>
 						<span>
-							{human
-								? "You have control · Pi paused"
+							{paused
+								? "Pi is paused"
 								: state.control === "agent"
-									? "Pi is controlling this browser"
-									: "Ready"}
+									? "Pi is using this browser"
+									: "You and Pi share this browser"}
 						</span>
-						{human ? (
-							<button
-								type="button"
-								className={styles.primary}
-								onClick={() => act({ action: "resume" }, () => open())}
-							>
+						{paused ? (
+							<button type="button" className={styles.primary} onClick={() => act({ action: "resume" })}>
 								Resume
 							</button>
 						) : (
-							<button type="button" onClick={() => act({ action: "takeover" })}>
-								Take over
+							<button type="button" onClick={() => act({ action: "pause" })}>
+								Pause Pi
 							</button>
 						)}
 					</div>

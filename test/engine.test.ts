@@ -54,7 +54,7 @@ async function until(state: () => Promise<BrowserState>, matches: (snapshot: Bro
 	assert.fail("Timed out waiting for browser state");
 }
 
-test("pane measurements resize automatic tabs without taking over or replacing an agent's viewport", async (t) => {
+test("pane measurements resize automatic tabs without pausing or replacing an agent's viewport", async (t) => {
 	const { human, run, evaluate } = await fixture(t);
 	const pane = { width: 509, height: 714 };
 	const first = (await human({ action: "state", pane })).state!;
@@ -127,17 +127,28 @@ test("project authentication persists, tabs are conversation-scoped and other pr
 	await assert.rejects(run({ action: "navigate", url: "file:///etc/hosts" }), /HTTP/);
 });
 
-test("takeover blocks all project agents, interrupts pending actions and discards private diagnostics on resume", async (t) => {
+test("the owner and an agent use one page at the same time", async (t) => {
 	const { url, run, human, state, evaluate } = await fixture(t);
 	await run({ action: "navigate", url });
-	const pending = assert.rejects(run({ action: "click", selector: "#missing" }), /human control/);
+	const pending = run({ action: "evaluate", script: "new Promise(done => setTimeout(() => done('kept'), 400))" });
 	await until(state, (s) => s.control === "agent");
-	await human({ action: "key", key: "Tab" });
+	await human({ action: "mouse", event: "click", x: 20, y: 20 });
+	assert.equal((await pending).result, "kept");
+	assert.equal((await state()).control, "idle");
+	assert.equal(await evaluate("document.querySelector('#button').textContent"), "Done");
+});
+
+test("a pause blocks all project agents, interrupts pending actions and discards private diagnostics on resume", async (t) => {
+	const { url, run, human, state, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	const pending = assert.rejects(run({ action: "click", selector: "#missing" }), /paused/);
+	await until(state, (s) => s.control === "agent");
+	await human({ action: "pause" });
 	await pending;
-	assert.equal((await state()).control, "human");
+	assert.equal((await state()).control, "paused");
 	await assert.rejects(run({ action: "resume" }), /owner/);
-	await assert.rejects(run({ action: "screenshot" }), /human control/);
-	await assert.rejects(run({ action: "read" }, { conversation: "other" }), /human control/);
+	await assert.rejects(run({ action: "screenshot" }), /paused/);
+	await assert.rejects(run({ action: "read" }, { conversation: "other" }), /paused/);
 	await human({ action: "evaluate", script: `console.error('private'); fetch('/private').then(r=>r.text())` });
 	for (const panel of ["console", "errors", "network"] as const) {
 		assert.match(String((await human({ action: "diagnostics", panel })).result), /private/);
@@ -171,14 +182,14 @@ test("uploads and downloads are regular project files only, with no overwrite or
 	assert.equal(await readFile(join(folder, "in.txt"), "utf8"), "from project");
 });
 
-test("pane polling does not keep an idle profile alive or release takeover", async (t) => {
+test("pane polling does not keep an idle profile alive or end a pause", async (t) => {
 	const { url, state, human, run } = await fixture(t, 2000);
 	await human({ action: "navigate", url });
-	await human({ action: "takeover" });
+	await human({ action: "pause" });
 	assert.equal((await state()).tabs.length, 1);
 	const closed = await until(state, (s) => s.tabs.length === 0);
-	assert.equal(closed.control, "human");
-	await assert.rejects(run({ action: "new" }), /human control/);
+	assert.equal(closed.control, "paused");
+	await assert.rejects(run({ action: "new" }), /paused/);
 	await human({ action: "resume" });
 	await run({ action: "new" });
 	assert.equal((await state()).tabs.length, 1);

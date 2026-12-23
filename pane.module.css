@@ -219,7 +219,7 @@
 .status[data-control="agent"] span::before {
 	background: var(--accent);
 }
-.status[data-control="human"] span::before {
+.status[data-control="idle"] span::before {
 	background: var(--semantic-color-text-positive);
 }
 .error {

@@ -36,8 +36,8 @@ async function render() {
 			return { state: { ...state, frame: command.since === state.revision ? undefined : state.frame } };
 		commands.push(command);
 		switch (command.action) {
-			case "takeover":
-				state.control = "human";
+			case "pause":
+				state.control = "paused";
 				break;
 			case "resume":
 				state.control = "idle";
@@ -78,34 +78,34 @@ async function click(name: string) {
 	await page.user.click(await page.screen.findByRole("button", { name }));
 }
 
-it("does not take over on hover; forwards scaled clicks, text, keys and scroll before explicit resume", async () => {
-	const { commands, surface, select } = await render();
+it("leaves Pi's hover alone while it acts; forwards scaled clicks, text, keys and scroll without pausing it", async () => {
+	const { commands, surface, select, state } = await render();
 	fireEvent.pointerMove(surface, { clientX: 30, clientY: 40 });
-	await page.screen.findByText("Pi is controlling this browser");
+	await page.screen.findByText("Pi is using this browser");
 	assert.equal(commands.length, 0);
 	select(50, 90);
-	await page.screen.findByText("You have control · Pi paused");
-	assert.equal(commands[0].action, "takeover");
+	state.control = "idle";
+	await page.screen.findByText("You and Pi share this browser");
 	assert.equal(page.screen.getByAltText("Browser page").getAttribute("src"), "data:image/jpeg;base64,AA==");
 	fireEvent.pointerMove(surface, { clientX: 75, clientY: 87 });
 	fireEvent.pointerMove(surface, { clientX: 78, clientY: 89 });
 	fireEvent.keyDown(surface, { key: "x" });
 	fireEvent.keyDown(surface, { key: "Enter" });
 	fireEvent.wheel(surface, { clientX: 60, clientY: 120, deltaY: 40 });
+	await click("Pause Pi");
+	await page.screen.findByText("Pi is paused");
 	await click("Resume");
-	await page.screen.findByText("Ready");
-	assert.deepEqual(
-		commands.filter((c) => c.action !== "takeover"),
-		[
-			{ action: "mouse", event: "down", x: 80, y: 140, button: "left" },
-			{ action: "mouse", event: "up", x: 80, y: 140, button: "left" },
-			{ action: "mouse", event: "move", x: 136, y: 138, button: "left" },
-			{ action: "type", text: "x" },
-			{ action: "key", key: "Enter" },
-			{ action: "scroll", x: 100, y: 200, dx: 0, dy: 40 },
-			{ action: "resume" },
-		],
-	);
+	await page.screen.findByText("You and Pi share this browser");
+	assert.deepEqual(commands, [
+		{ action: "mouse", event: "down", x: 80, y: 140, button: "left" },
+		{ action: "mouse", event: "up", x: 80, y: 140, button: "left" },
+		{ action: "mouse", event: "move", x: 136, y: 138, button: "left" },
+		{ action: "type", text: "x" },
+		{ action: "key", key: "Enter" },
+		{ action: "scroll", x: 100, y: 200, dx: 0, dy: 40 },
+		{ action: "pause" },
+		{ action: "resume" },
+	]);
 });
 
 /** Touches the page as fingers do. The stage takes them, so its size and the page's are what jsdom lacks. */
@@ -142,23 +142,40 @@ it("a finger's tap clicks, its drag scrolls the page and never presses the mouse
 	move(1, 53, 92);
 	assert.equal(commands.length, 0);
 	up(1, 53, 92);
-	await page.screen.findByText("You have control · Pi paused");
+	await waitFor(() => assert.equal(commands.length, 2));
 	down(1, 110, 120);
 	move(1, 110, 100);
 	move(1, 110, 80);
 	await new Promise((resolve) => setTimeout(resolve, 80));
 	up(1, 110, 80);
+	await click("Pause Pi");
+	await page.screen.findByText("Pi is paused");
 	await click("Resume");
-	await page.screen.findByText("Ready");
-	assert.deepEqual(
-		commands.filter((c) => c.action !== "takeover"),
-		[
-			{ action: "mouse", event: "down", x: 80, y: 140, button: "left" },
-			{ action: "mouse", event: "up", x: 80, y: 140, button: "left" },
-			{ action: "scroll", x: 200, y: 200, dx: -0, dy: 40 },
-			{ action: "resume" },
-		],
-	);
+	await page.screen.findByText("You and Pi share this browser");
+	assert.deepEqual(commands, [
+		{ action: "mouse", event: "down", x: 80, y: 140, button: "left" },
+		{ action: "mouse", event: "up", x: 80, y: 140, button: "left" },
+		{ action: "scroll", x: 200, y: 200, dx: -0, dy: 40 },
+		{ action: "pause" },
+		{ action: "resume" },
+	]);
+});
+
+it("a flicked page coasts until a touch anywhere", async () => {
+	const { commands, surface } = await render();
+	const { down, move, up } = await fingers(surface);
+	down(1, 110, 200);
+	for (let y = 180; y >= 60; y -= 20) {
+		move(1, 110, y);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+	}
+	up(1, 110, 60);
+	const lifted = commands.length;
+	await waitFor(() => assert.ok(commands.length > lifted + 2));
+	await click("Pause Pi");
+	await page.screen.findByText("Pi is paused");
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	assert.equal(commands.at(-1)?.action, "pause");
 });
 
 it("a finger held still presses the mouse, so a drag from there selects or moves", async () => {
@@ -177,7 +194,7 @@ it("a finger held still presses the mouse, so a drag from there selects or moves
 	);
 });
 
-it("two fingers zoom the pane alone, also while annotating; Pi keeps control", async () => {
+it("two fingers zoom the pane alone, also while annotating", async () => {
 	const { commands, surface } = await render();
 	const { screen, down, move, up } = await fingers(surface);
 	down(1, 160, 120);
@@ -188,7 +205,7 @@ it("two fingers zoom the pane alone, also while annotating; Pi keeps control", a
 	up(1, 110, 120);
 	await waitFor(() => assert.match(screen.style.transform, /scale\(2\)/));
 	assert.equal(commands.length, 0);
-	await page.screen.findByText("Pi is controlling this browser");
+	await page.screen.findByText("Pi is using this browser");
 	await click("Annotate");
 	down(1, 110, 120);
 	down(2, 310, 120);

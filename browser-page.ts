@@ -6,7 +6,7 @@ import type { Page, Request } from "playwright";
 import type { Command, Panel, Point, Region, Reply } from "./protocol.ts";
 
 // Track requests from their start, not just their response: a request made during
-// takeover can complete after the agent has been allowed back in.
+// a pause can complete after the agent has been allowed back in.
 export function diagnostics(page: Page, paused: () => boolean) {
 	const panels: Record<Panel, string[]> = { console: [], errors: [], network: [] };
 	const privatePanels: Record<Panel, string[]> = { console: [], errors: [], network: [] };

@@ -8,7 +8,8 @@ type ScreenProps = {
 	viewport: Viewport;
 	pendingSize?: React.RefObject<Viewport | undefined>;
 	mode: "annotate" | "inspect" | undefined;
-	human: boolean;
+	/** Whether the mouse hovers on the page: not while Pi acts there, whose own hovering it would undo. */
+	hover: boolean;
 	action: (command: Command) => void;
 	children: ReactNode;
 };
@@ -35,7 +36,7 @@ function keyCommand(event: KeyboardEvent): Command | undefined {
 	return { action: "key", key: chord.filter(Boolean).join("+") };
 }
 
-export function Screen({ frame, viewport, pendingSize, mode, human, action, children }: ScreenProps) {
+export function Screen({ frame, viewport, pendingSize, mode, hover, action, children }: ScreenProps) {
 	const stage = useRef<HTMLDivElement>(null);
 	const surface = useRef<HTMLDivElement>(null);
 	const [height, setHeight] = useState<number>();
@@ -61,8 +62,7 @@ export function Screen({ frame, viewport, pendingSize, mode, human, action, chil
 		client: Point,
 		button: "left" | "middle" | "right" = "left",
 	) {
-		// Hover menus and tooltips should work without seizing control from Pi.
-		if (phase !== "down" && !start.current && !(human && !mode && phase === "move")) return;
+		if (phase !== "down" && !start.current && !(hover && !mode && phase === "move")) return;
 		const at = pagePoint(client, surface.current!, viewport);
 		if (phase === "down") {
 			surface.current!.focus({ preventScroll: true });
