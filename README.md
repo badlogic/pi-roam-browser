@@ -6,18 +6,20 @@ Open a real Chromium tab beside your Pi Roam conversation. Ask Pi to try a workf
 
 *The demo uses a local example page and a scripted agent.*
 
+This is a fork of [Roland Kakonyi's plugin](https://github.com/rolandkakonyi/pi-roam-browser). It adds touch, use by you and Pi at the same time, shared sessions and a faster stream. It keeps the plugin's name, so install one or the other.
+
 ## Install
 
 In **Plugins → Add plugin**, paste the following source, review it and install:
 
 ```text
-git:github.com/rolandkakonyi/pi-roam-browser@main
+git:github.com/badlogic/pi-roam-browser@main
 ```
 
 Open a session with a working folder on **This device**, then choose **+ → Browser**. Select **Install Chromium** if prompted. The plugin downloads Playwright's matching Chromium build on the Pi Roam server. It doesn't use your personal Chrome profile.
 
 - **Requirements:** Pi Roam 1.10 or later in the 1.x series, network access for installation, and a host that supports sandboxed Chromium. For Linux setup, see [Contributing](CONTRIBUTING.md#run-locally).
-- **Updates:** `@main` follows the branch when you update the plugin. To pin a release, replace `@main` with a [published tag](https://github.com/rolandkakonyi/pi-roam-browser/releases). Install only sources you trust: plugin code runs on the server.
+- **Updates:** `@main` follows the branch when you update the plugin. To stay on one version, replace `@main` with a commit. Install only sources you trust: plugin code runs on the server.
 
 ## Try it
 
@@ -37,9 +39,20 @@ Drag the divider to change the page's actual viewport. Click the dimensions for 
 
 <img src="docs/browser.png" width="800" alt="The Mobile preset shows a 390 by 844 CSS pixel viewport beside the agent's layout review.">
 
+## Limitations
+
+- **Sessions on This device only.** Chromium runs on the Pi Roam server, as the server's user and on its network. A session that works in a sandbox or on another machine can't use it: the browser would give its agents a way out to the server and its local services, and file transfers would open the folder's path on the wrong machine.
+- **Chromium is not part of the install.** The owner clicks **Install Chromium** once, and again when an update brings a newer Playwright. Agents can't install it.
+- **Linux may need system libraries.** If Chromium reports `error while loading shared libraries`, run this once on the server, in the plugin's folder: `sudo npx playwright install-deps chromium`.
+- **It reaches what the server reaches,** `localhost` and the local network included. There is no list of allowed sites. That adds little where Pi has a shell on the server anyway. In a session where you switched the shell off, switch **Browser tools** off too, and share it only with people who may use the browser: the switches stop agents, not the pane.
+- **One page, one size.** Everyone watching a conversation's tab sees the same page. With **Fit pane**, it takes the size of the pane opened or resized last.
+- **No phone keyboard on the page.** The page is a picture, so tapping one of its text fields doesn't open the keyboard. The address bar works. Ask Pi to fill in the field, or use a hardware keyboard.
+- **Pictures only.** No sound, at most 30 frames a second, and text is slightly soft while the page moves.
+- **Restarts close tabs.** So do plugin updates and 30 minutes without interaction. Sign-ins and site data stay.
+
 ## Before you sign in
 
-**Everyone who may message the session can use its browser,** with the project's sign-ins: they could ask Pi to do the same. Viewers can't. Moving files from the pane needs hands-on access to This device, and only the owner installs Chromium.
+**Everyone who may message the session can use its browser,** with the project's sign-ins: where Pi has a shell on the server, they could ask it to do the same. Viewers can't. Moving files from the pane needs hands-on access to This device, and only the owner installs Chromium.
 
 **Use test accounts.** Conversations have separate tabs but share a project's sign-ins and site storage. The conversation picker switches between the main agent and its subagents. A session without a project has its own profile. After 30 minutes without interaction Chromium closes, discarding tabs but keeping site data in `rolandkakonyi.browser/` under Pi's data directory.
 
