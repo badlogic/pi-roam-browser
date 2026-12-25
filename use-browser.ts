@@ -34,7 +34,7 @@ export function useBrowser(run: Run) {
 			let interval = 250;
 			if (!document.hidden && pane.current?.checkVisibility?.() !== false) {
 				try {
-					const reply = await poll(previous?.revision);
+					const reply = await poll(previous?.frame ? previous.revision : undefined);
 					if (closed) return;
 					setConnectionError("");
 					setInstallation(reply.installation);
