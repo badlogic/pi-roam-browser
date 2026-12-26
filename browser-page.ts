@@ -153,12 +153,20 @@ const typedAtOnce = 50;
 
 /** Does `command` in `page`, its input in turn. `check` throws where a frame no longer has the page a person saw. */
 export async function pageAction(
-	{ page, turns }: { page: Page; turns: Turns },
+	tab: {
+		page: Page;
+		turns: Turns;
+		remote?: boolean;
+		wheel?: (x: number, y: number, dx: number, dy: number) => Promise<void>;
+		size?: () => { width: number; height: number };
+	},
 	command: Command,
 	{ folder, agent }: Scope,
 	check: (frames: Frame[]) => void,
 	signal?: AbortSignal,
 ): Promise<Reply> {
+	const { page, turns } = tab;
+	const remote = tab.remote && tab.wheel ? { wheel: tab.wheel.bind(tab) } : undefined;
 	function input<T>(act: () => Promise<T>) {
 		return turns.take(() => {
 			signal?.throwIfAborted();
@@ -268,6 +276,8 @@ export async function pageAction(
 		}
 		case "scroll":
 			await input(async () => {
+				if (remote && command.x !== undefined && command.y !== undefined)
+					return remote.wheel(command.x, command.y, command.dx, command.dy);
 				if (command.x !== undefined && command.y !== undefined) await page.mouse.move(command.x, command.y);
 				signal?.throwIfAborted();
 				await page.mouse.wheel(command.dx, command.dy);
@@ -299,7 +309,7 @@ export async function pageAction(
 				annotation: {
 					...info,
 					region,
-					viewport: page.viewportSize()!,
+					viewport: tab.size?.() ?? page.viewportSize()!,
 					url: page.url(),
 					comment: "",
 					screenshot: await capture(page, signal),

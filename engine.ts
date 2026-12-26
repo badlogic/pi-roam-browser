@@ -1,30 +1,62 @@
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/pi-roam/v1";
+import type { MachineHost } from "@earendil-works/pi-roam/v1/server/environments";
 import type { BrowserContext, CDPSession, chromium, Frame, Page } from "playwright";
 import { diagnostics, pageAction } from "./browser-page.ts";
 import type { BrowserState, Command, Point, Reply, Scope, Viewport } from "./protocol.ts";
+import { launchRemote } from "./remote.ts";
+import { TabStore } from "./tab-store.ts";
 import { Turns } from "./turns.ts";
+import { CAPTURE_ARGS, Capturer, packChunks, TabVideo } from "./video.ts";
 
 // Before a pane connects, agent-only tabs still need a deterministic viewport.
 const viewport = { width: 1280, height: 800 };
 const idleTimeout = 30 * 60 * 1000;
+
+// Copies what sign-ins need from the machine's default Chrome profile (macOS or Linux) into profile folder $1 ($2 =
+// use), or removes that folder ($2 = remove). It only reads the original: databases through sqlite3's backup where it
+// can (a consistent copy while Chrome runs), else as files. Prints the sizes in KiB.
+const PROFILE_COPY = `
+set -e
+dst="$1"
+# A Chrome that just ended may still be letting go of its files.
+clear() { rm -rf "$dst" 2>/dev/null || { sleep 1; rm -rf "$dst" 2>/dev/null; } || { sleep 2; rm -rf "$dst"; }; }
+if [ "$2" = remove ]; then clear; echo "removed"; exit 0; fi
+if [ "$(uname)" = Darwin ]; then src="$HOME/Library/Application Support/Google/Chrome"; else src="$HOME/.config/google-chrome"; fi
+[ -d "$src/Default" ] || { echo "There is no Chrome profile at $src/Default on this machine." >&2; exit 3; }
+clear
+mkdir -p "$dst/Default"
+for d in "Local Storage" "Network"; do
+  [ -d "$src/Default/$d" ] && cp -R "$src/Default/$d" "$dst/Default/$d" || true
+done
+for f in Preferences "Secure Preferences"; do
+  [ -f "$src/Default/$f" ] && cp "$src/Default/$f" "$dst/Default/$f" || true
+done
+for f in "Network/Cookies" "Cookies" "Login Data" "Web Data"; do
+  [ -f "$src/Default/$f" ] || continue
+  mkdir -p "$(dirname "$dst/Default/$f")"
+  rm -f "$dst/Default/$f" "$dst/Default/$f-journal"
+  if command -v sqlite3 >/dev/null 2>&1 && sqlite3 -readonly "$src/Default/$f" ".backup '$dst/Default/$f'" 2>/dev/null; then :; else cp "$src/Default/$f" "$dst/Default/$f"; fi
+done
+cp "$src/Local State" "$dst/Local State"
+echo "copied $(du -sk "$dst" | cut -f1) KiB of a $(du -sk "$src/Default" | cut -f1) KiB profile"
+`;
 // How long a pane's request waits for a frame before it answers without one: how late a pane without frames learns of
 // a pause, a new tab or Pi at work.
 const frameWaitMs = 250;
-// At most 30 frames a second for one pane: more costs bandwidth nobody sees.
-const frameIntervalMs = 33;
 const titleIntervalMs = 500;
-// A moving page streams as small, slightly soft JPEGs. Chromium's stream has no better format, but its screenshots do: a
-// page without a new frame for `stillMs` is sent once more, sharp. That one takes longer to encode, so a single change
-// (a click's effect, a blinking caret) waits for it up to `sharpWaitMs` rather than turning soft and sharp again.
-const movingQuality = 60;
-const sharpQuality = 90;
-const stillMs = 200;
-const sharpWaitMs = 120;
 let revision = 0;
 
-/** What one mounted pane was sent of a tab, and its requests waiting for a newer frame, oldest first. */
-type Viewer = { served: number; at: number; waiting: ((frame: boolean) => void)[]; timer?: NodeJS.Timeout };
+/** What one mounted pane was sent of a tab's video, and its requests waiting for more, oldest first. */
+type Viewer = {
+	waiting: ((frame: Uint8Array<ArrayBuffer> | undefined) => void)[];
+	/** The revision of the newest chunk it was sent: what is on its screen. */
+	revision?: number;
+	/** The last chunk it was sent (-1: it waits for a key frame). */
+	seq: number;
+};
 
 class Tab {
 	readonly id = randomUUID();
@@ -33,25 +65,60 @@ class Tab {
 	readonly turns = new Turns();
 	/** The newest revision when each frame last loaded a page: a picture up to that one shows what was there before. */
 	readonly loaded = new WeakMap<Frame, number>();
-	session?: Promise<CDPSession>;
 	timer?: NodeJS.Timeout;
-	frame?: Uint8Array<ArrayBuffer>;
-	revision = 0;
 	fitPane = true;
 	scroll?: Point;
 	title = "";
 	private titleAt = 0;
 	private readonly viewers = new Map<string, Viewer>();
-	/** The stream's newest picture, as it came, and when: the same one again is no change. */
-	private streamed = "";
-	private streamedAt = 0;
-	private still?: NodeJS.Timeout;
-	private late?: NodeJS.Timeout;
-	private sharpening = false;
-	private loads = 0;
+	private input?: Promise<CDPSession>;
+	/** The tab as video, the only way a pane sees it. */
+	readonly video: TabVideo;
+	private videoRevision = 0;
+	private watching = false;
+	private windowSize: Viewport = viewport;
+	/** The size last asked for (a pane's, an agent's): the page's real one may differ by a few pixels. */
+	private requested: Viewport = viewport;
+	/** The size each pane last reported: only one that changed (a pane resized, or opened) resizes the page. */
+	private readonly panes = new Map<string, string>();
 
-	constructor(page: Page, paused: () => boolean) {
+	/** The default size for a new tab, unless a pane or an agent sized it already. */
+	async startSize() {
+		if (!this.sized) await this.resize(viewport, true);
+	}
+
+	/** Back to the panes' size: the next one to report it resizes the page. */
+	refit() {
+		this.panes.clear();
+	}
+
+	/** A pane's size, from its poll: the last pane to resize or open wins; the others show the page letterboxed. */
+	async offer(viewer: string | undefined, size: Viewport) {
+		// Only a mounted pane (it names itself) sizes the page: never an agent's call or a request without one.
+		if (viewer === undefined) return;
+		const key = `${size.width}x${size.height}`;
+		if (this.panes.get(viewer) === key) return;
+		this.panes.set(viewer, key);
+		await this.resize(size);
+	}
+	/** A pane gave this tab its size (or it has a fixed one): the video starts only then, at that size. */
+	private sized = false;
+	private resizing?: Promise<void>;
+	private resizeChain: Promise<void> = Promise.resolve();
+	private wasLive = false;
+
+	constructor(page: Page, paused: () => boolean, capturer: Capturer) {
 		this.page = page;
+		this.video = new TabVideo(
+			this.id,
+			page,
+			capturer,
+			() => this.videoChanged(),
+			() => {
+				this.videoRevision = ++revision;
+				return this.videoRevision;
+			},
+		);
 		this.logs = diagnostics(page, paused);
 		// A page that only changes its address navigates too, but asks for nothing.
 		const asked = new WeakSet<Frame>();
@@ -64,28 +131,65 @@ class Tab {
 			}
 		});
 		page.on("framenavigated", (frame) => {
-			if (asked.delete(frame) || /^(about|data|blob):/.test(frame.url())) this.load(frame);
+			if (asked.delete(frame) || /^(about|data|blob):/.test(frame.url())) this.loaded.set(frame, revision);
 		});
 	}
 
-	private load(frame: Frame) {
-		this.loads++;
-		this.loaded.set(frame, revision);
-		// What is on its way shows the page before. The new one may look the same, so the stream may stay silent.
-		this.streamed = "";
-		clearTimeout(this.still);
-		clearTimeout(this.late);
-		void this.session?.then((session) => this.sharpen(session)).catch(() => {});
+	/** The page's size in CSS pixels: no emulated viewport, the window is the size. */
+	size(): Viewport {
+		return this.windowSize;
 	}
 
-	async resize({ width, height }: Viewport) {
+	async resize({ width, height }: Viewport, force = false) {
 		if (![width, height].every((size) => Number.isInteger(size) && size >= 100 && size <= 4096))
 			throw new Error("Viewport dimensions must be integers between 100 and 4096");
-		const current = this.page.viewportSize();
-		if (current?.width === width && current.height === height) return;
-		await this.page.setViewportSize({ width, height });
-		const session = await this.session;
-		await session?.send("Emulation.setVisibleSize", { width, height });
+		if (!force && this.requested.width === width && this.requested.height === height && this.sized) return;
+		this.requested = { width, height };
+		this.windowSize = { width, height };
+		this.sized = true;
+		// One resize at a time, in order: two at once would measure each other's window and get the frame wrong.
+		const resizing = this.resizeChain.then(async () => {
+			if (this.requested.width !== width || this.requested.height !== height) return; // a newer one follows
+			this.input ??= this.page.context().newCDPSession(this.page);
+			const session = await this.input;
+			const { windowId } = await session.send("Browser.getWindowForTarget");
+			const read = async () =>
+				(
+					await session.send("Runtime.evaluate", {
+						expression: "[innerWidth, innerHeight, outerWidth, outerHeight, devicePixelRatio]",
+						returnByValue: true,
+					})
+				).result.value as [number, number, number, number, number];
+			// What the window adds around its page (its bars; a headless Chrome on a Mac has some too), from one reading of
+			// both, so a page that hasn't followed the window yet can't make it wrong.
+			const clamp = (n: number) => Math.min(400, Math.max(0, n));
+			let w = 0;
+			let h = 0;
+			let dpr = 1;
+			// A page that just opened may not show its window's bars yet: measured again until the page has the size.
+			for (let attempt = 0; attempt < 3 && (w !== width || h !== height); attempt++) {
+				const [innerW, innerH, outerW, outerH] = await read();
+				const frame = { width: clamp(outerW - innerW), height: clamp(outerH - innerH) };
+				await session.send("Browser.setWindowBounds", {
+					windowId,
+					bounds: { width: width + frame.width, height: height + frame.height, windowState: "normal" },
+				});
+				// Until the page has the size (or a moment passed): its real size is what everyone lays out by.
+				[w, h, , , dpr] = await read();
+				for (let i = 0; i < 10 && (w !== width || h !== height); i++) {
+					await new Promise((resolve) => setTimeout(resolve, 50));
+					[w, h, , , dpr] = await read();
+				}
+			}
+			// The page's real size is what panes lay out by: a window may not get exactly the size asked for.
+			this.windowSize = { width: w, height: h };
+			// The video starts over at the new size: nothing from before it is shown.
+			this.video.resized(Math.round(w * dpr), Math.round(h * dpr), dpr);
+		});
+		this.resizeChain = resizing.catch(() => {});
+		this.resizing = resizing;
+		await resizing.catch(() => {});
+		if (this.watching && this.resizing === resizing) void this.video.start();
 	}
 
 	// A busy page answers late, so a pane's stream shows the last title known and never waits for it.
@@ -98,21 +202,47 @@ class Tab {
 			},
 			() => {},
 		);
+		void this.page
+			.evaluate(() => ({ x: window.scrollX, y: window.scrollY }))
+			.then(
+				(scroll) => {
+					this.scroll = scroll;
+				},
+				() => {},
+			);
 	}
 
-	/** Whether `id`'s request gets a frame it was not sent yet; waits for one up to `frameWaitMs`. */
-	next(id: string, since?: number): Promise<boolean> {
-		const viewer = this.viewers.get(id) ?? { served: 0, at: 0, waiting: [] };
+	/** The newest revision a pane may have seen. */
+	get shown(): number {
+		return this.videoRevision;
+	}
+
+	/** The revision of what pane `id` was sent last, else the newest. */
+	revisionFor(id: string | undefined): number {
+		return (id && this.viewers.get(id)?.revision) || this.videoRevision;
+	}
+
+	private videoChanged() {
+		// A capture that just started measures the page again: its first frames must have the pane's size.
+		const live = this.video.live;
+		if (live && !this.wasLive && this.sized) void this.resize(this.requested, true).catch(() => {});
+		this.wasLive = live;
+		for (const viewer of this.viewers.values()) this.deliver(viewer);
+	}
+
+	/** The video chunks `id`'s request gets that it was not sent yet; waits up to `frameWaitMs`. */
+	next(id: string, since?: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
+		const viewer = this.viewers.get(id) ?? { waiting: [], seq: -1 };
 		this.viewers.set(id, viewer);
-		if (since === undefined) viewer.served = 0; // a new or recovered pane has nothing on screen
+		if (since === undefined) viewer.seq = -1; // a new or recovered pane has nothing on screen
 		return new Promise((resolve) => {
-			const answer = (frame: boolean) => {
+			const answer = (frame: Uint8Array<ArrayBuffer> | undefined) => {
 				clearTimeout(timer);
 				resolve(frame);
 			};
 			const timer = setTimeout(() => {
 				viewer.waiting.splice(viewer.waiting.indexOf(answer), 1);
-				resolve(false);
+				resolve(undefined);
 			}, frameWaitMs);
 			viewer.waiting.push(answer);
 			this.deliver(viewer);
@@ -120,106 +250,53 @@ class Tab {
 	}
 
 	private deliver(viewer: Viewer) {
-		if (viewer.timer || !viewer.waiting.length || !this.frame || viewer.served === this.revision) return;
-		const early = viewer.at + frameIntervalMs - performance.now();
-		if (early > 0) {
-			viewer.timer = setTimeout(() => {
-				viewer.timer = undefined;
-				this.deliver(viewer);
-			}, early);
-			return;
+		if (!viewer.waiting.length || !this.video.live || !this.video.ready) return;
+		// Every chunk from a key frame on, in order: a pane that joins or falls behind waits for a new key frame.
+		const chunks = this.video.chunks;
+		if (!chunks.length) return;
+		let from: number;
+		if (viewer.seq < 0 || viewer.seq < chunks[0]!.seq - 1) {
+			if (chunks.length > 30) return this.video.key();
+			from = 0;
+		} else {
+			from = chunks.findIndex((chunk) => chunk.seq > viewer.seq);
+			if (from < 0) return;
+			if (chunks.length - from > 45) {
+				viewer.seq = -1;
+				return this.video.key();
+			}
 		}
-		viewer.served = this.revision;
-		viewer.at = performance.now();
-		viewer.waiting.shift()!(true);
+		const sent = chunks.slice(from);
+		viewer.seq = sent.at(-1)!.seq;
+		viewer.revision = sent.at(-1)!.revision;
+		viewer.waiting.shift()!(packChunks(sent));
 	}
 
-	// Only encode frames for panes that are actively watching. CDP can keep
-	// pushing a full stream even for a hidden, animated tab.
+	/** Captures only for panes that are watching. */
 	async watch() {
 		clearTimeout(this.timer);
-		this.timer = setTimeout(() => this.stop(), 3000).unref();
-		this.session ??= this.start();
-		await this.session;
+		// A pane polls several times a second: one that stopped (closed) ends the capture a moment later.
+		this.timer = setTimeout(() => this.stop(), 1200).unref();
+		this.watching = true;
+		// With the pane's size first: a capture started at another one would show the page at the wrong size.
+		if (this.sized || !this.fitPane) void this.video.start();
 	}
 
-	private async start() {
-		const session = await this.page.context().newCDPSession(this.page);
-		// Chromium can clamp the backing window to 500 px while the page itself
-		// reports 390 px. Match the screencast surface to the input coordinate space.
-		await session.send("Emulation.setVisibleSize", this.page.viewportSize() ?? viewport);
-		session.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
-			void session.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
-			const size = this.page.viewportSize();
-			// The native window can finish resizing after setVisibleSize and restore
-			// Chromium's minimum width. Correct the surface before showing that frame.
-			if (size && (metadata.deviceWidth !== size.width || metadata.deviceHeight !== size.height)) {
-				void session.send("Emulation.setVisibleSize", size).catch(() => {});
-				return;
-			}
-			this.scroll = { x: metadata.scrollOffsetX, y: metadata.scrollOffsetY };
-			if (data === this.streamed) return; // taking the sharp picture makes the stream repeat itself
-			const moving = performance.now() - this.streamedAt < stillMs;
-			this.streamed = data;
-			this.streamedAt = performance.now();
-			clearTimeout(this.still);
-			clearTimeout(this.late);
-			const soft = () => this.publish(Buffer.from(data, "base64"));
-			if (moving) {
-				soft();
-				this.still = setTimeout(() => void this.sharpen(session), stillMs);
-			} else {
-				this.late = setTimeout(soft, sharpWaitMs);
-				void this.sharpen(session);
-			}
-		});
-		await session.send("Page.startScreencast", { format: "jpeg", quality: movingQuality });
-		return session;
-	}
-
-	private publish(frame: Uint8Array<ArrayBuffer>) {
-		this.frame = frame;
-		this.revision = ++revision;
-		for (const viewer of this.viewers.values()) this.deliver(viewer);
-	}
-
-	/** Sends the page as it is now in full quality, unless it changes meanwhile. */
-	private async sharpen(session: CDPSession) {
-		if (this.sharpening) {
-			this.still = setTimeout(() => void this.sharpen(session), stillMs);
-			return;
-		}
-		this.sharpening = true;
-		const { streamed, loads } = this;
-		try {
-			const { data } = await session.send("Page.captureScreenshot", { format: "webp", quality: sharpQuality });
-			if (this.streamed !== streamed || this.loads !== loads) return;
-			clearTimeout(this.late);
-			this.publish(Buffer.from(data, "base64"));
-		} catch {
-			// The page closed or navigated: the stream's own picture stands, or a page that just loaded has none yet.
-			if (this.session && !this.streamed) this.still = setTimeout(() => void this.sharpen(session), stillMs);
-		} finally {
-			this.sharpening = false;
-		}
+	/** A wheel turn in one round trip, at the point given (Playwright moves the mouse there first: two). */
+	async wheel(x: number, y: number, deltaX: number, deltaY: number) {
+		this.input ??= this.page.context().newCDPSession(this.page);
+		const session = await this.input;
+		// Not waited for: Chrome answers once the page scrolled, a round trip that would hold up the next turn.
+		void session.send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX, deltaY }).catch(() => {});
 	}
 
 	stop() {
 		clearTimeout(this.timer);
-		for (const { timer, waiting } of this.viewers.values()) {
-			clearTimeout(timer);
-			for (const answer of waiting) answer(false);
-		}
+		this.watching = false;
+		this.video.stop();
+		for (const { waiting } of this.viewers.values()) for (const answer of waiting) answer(undefined);
 		this.viewers.clear();
-		clearTimeout(this.still);
-		clearTimeout(this.late);
-		this.streamed = "";
-		this.streamedAt = 0;
-		void this.session?.then((session) => session.detach()).catch(() => {});
-		this.session = undefined;
-		this.frame = undefined;
-		this.scroll = undefined;
-		this.revision = 0;
+		this.panes.clear();
 	}
 }
 
@@ -231,15 +308,18 @@ type Group = { tabs: Tab[]; active?: Tab; opening?: Promise<void>; agents: numbe
 class Project {
 	private groups = new Map<string, Group>();
 	private context?: Promise<BrowserContext>;
+	private capturer?: Capturer;
 	private blank?: Page;
 	private timer?: NodeJS.Timeout;
 	private closing?: Promise<void>;
 	private expired = false;
 	private access = new AbortController();
-	private launch: () => Promise<BrowserContext>;
+	launch: () => Promise<BrowserContext>;
 	private idleMs: number;
 
-	constructor(launch: () => Promise<BrowserContext>, idleMs: number) {
+	private store?: { tabs: TabStore; key: string };
+	constructor(launch: () => Promise<BrowserContext>, idleMs: number, store?: { tabs: TabStore; key: string }) {
+		this.store = store;
 		this.launch = launch;
 		this.idleMs = idleMs;
 	}
@@ -269,34 +349,85 @@ class Project {
 		}
 	}
 
-	private track(group: Group, page: Page) {
-		const tab = new Tab(page, () => this.access.signal.aborted);
+	/** Takes `page` as a tab of `group`; its default size is set by the time the answer comes. */
+	private track(group: Group, page: Page): Promise<void> {
+		const tab = new Tab(page, () => this.access.signal.aborted, this.capturer!);
+		// A new window has whatever size Chrome gives it (a Mac's may be 500 wide): every tab starts at the default,
+		// unless a pane sized it first.
+		const sized = tab.startSize().catch(() => {});
 		group.tabs.push(tab);
 		group.active = tab;
-		page.on("popup", (popup) => this.track(group, popup));
+		page.on("popup", (popup) => void this.track(group, popup));
 		page.on("close", () => {
 			tab.stop();
 			group.tabs.splice(group.tabs.indexOf(tab), 1);
 			if (group.active === tab) group.active = group.tabs.at(-1);
 		});
+		return sized;
 	}
 
 	private async create(group: Group) {
-		this.context ??= this.launch()
-			.then((context) => {
-				context.setDefaultTimeout(10_000);
-				context.setDefaultNavigationTimeout(30_000);
-				this.blank = context.pages()[0];
-				return context;
-			})
-			.catch((error) => {
-				this.context = undefined;
-				throw error;
-			});
+		if (!this.context) {
+			const opening: Promise<BrowserContext> = this.launch()
+				.then((context) => {
+					context.setDefaultTimeout(10_000);
+					context.setDefaultNavigationTimeout(30_000);
+					this.blank = context.pages()[0];
+					this.capturer = new Capturer(context);
+					// A browser that ended (Chrome on a machine whose connection dropped) is started again at the next use.
+					context.once("close", () => {
+						if (this.context !== opening) return;
+						this.context = undefined;
+						this.blank = undefined;
+						this.groups.clear();
+					});
+					return context;
+				})
+				.catch((error) => {
+					this.context = undefined;
+					throw error;
+				});
+			this.context = opening;
+		}
 		const context = await this.context;
 		const blank = this.blank;
 		this.blank = undefined;
-		this.track(group, blank ?? (await context.newPage()));
+		await this.track(group, blank ?? (await context.newPage()));
+	}
+
+	/** Opens the conversation's tabs as they were kept, or one blank one; tells whether there were any. */
+	private async reopen(group: Group, conversation: string): Promise<boolean> {
+		await this.create(group);
+		const saved = this.store?.tabs.get(this.store.key, conversation)?.tabs.slice(0, 20) ?? [];
+		if (!saved.some(({ url }) => /^https?:/.test(url))) return false;
+		for (let i = 1; i < saved.length; i++) await this.create(group);
+		const tabs = group.tabs.slice(-saved.length);
+		await Promise.all(
+			tabs.map(async (tab, i) => {
+				const { url, scroll } = saved[i]!;
+				if (!/^https?:/.test(url)) return;
+				await tab.page.goto(url, { waitUntil: "commit" }).catch(() => {});
+				if (scroll && (scroll.x || scroll.y))
+					void tab.page
+						.waitForLoadState("load")
+						.then(() => tab.page.evaluate(({ x, y }) => window.scrollTo(x, y), scroll))
+						.catch(() => {});
+			}),
+		);
+		const active = this.store?.tabs.get(this.store.key, conversation)?.active ?? 0;
+		group.active = tabs[active] ?? group.tabs.at(-1);
+		return true;
+	}
+
+	/** Keeps the conversation's tabs as they are now. */
+	private remember(group: Group, conversation: string) {
+		if (!this.store || this.expired || !this.context || this.groups.get(conversation) !== group) return;
+		const tabs = group.tabs.map((tab) => ({
+			url: tab.page.url(),
+			...(tab.scroll && { scroll: tab.scroll }),
+		}));
+		const active = group.active ? group.tabs.indexOf(group.active) : 0;
+		this.store.tabs.set(this.store.key, conversation, { tabs, active: Math.max(0, active) });
 	}
 
 	private async state(group: Group): Promise<BrowserState> {
@@ -305,30 +436,33 @@ class Project {
 				tab.title = await tab.page.title().catch(() => "");
 			}),
 		);
-		return this.snapshot(group, false);
+		return this.snapshot(group);
 	}
 
 	/** What a pane shows, with the newest frame it has not seen. */
-	private async watch(group: Group, since?: number, viewer?: string): Promise<BrowserState> {
+	private async watch(group: Group, since?: number, viewer?: string, video?: boolean): Promise<BrowserState> {
 		const active = group.active;
 		await active?.watch();
 		for (const tab of group.tabs) tab.refreshTitle();
-		const frame = active && viewer ? await active.next(viewer, since) : active?.revision !== since;
+		void video;
+		const frame = active && viewer ? await active.next(viewer, since) : undefined;
 		// Another tab may have become active while this one waited.
-		return this.snapshot(group, frame && group.active === active);
+		const current = group.active === active;
+		return this.snapshot(group, current ? frame : undefined, current ? active?.revisionFor(viewer) : undefined);
 	}
 
-	private snapshot(group: Group, frame: boolean): BrowserState {
+	private snapshot(group: Group, frame?: Uint8Array<ArrayBuffer>, revision?: number): BrowserState {
 		const active = group.active;
 		return {
 			tabs: group.tabs.map((tab) => ({ id: tab.id, title: tab.title, url: tab.page.url() })),
 			active: active?.id ?? "",
 			fitPane: active?.fitPane ?? true,
-			viewport: active?.page.viewportSize() ?? viewport,
+			viewport: active?.size() ?? viewport,
 			control: this.access.signal.aborted ? "paused" : group.agents ? "agent" : "idle",
-			revision: active?.revision ?? 0,
+			revision: revision ?? active?.shown ?? 0,
 			scroll: active?.scroll,
-			frame: frame ? active?.frame : undefined,
+			frame,
+			...(active?.video.failed && { error: `The page can't be shown: ${active.video.failed}` }),
 		};
 	}
 
@@ -368,19 +502,27 @@ class Project {
 		if (agent) group.agents++;
 		try {
 			const first = !this.groups.has(conversation);
+			let restored = false;
 			if (first) {
 				this.touch();
 				this.groups.set(conversation, group);
-				group.opening = this.create(group).catch((error) => {
-					this.groups.delete(conversation);
-					throw error;
-				});
+				group.opening = this.reopen(group, conversation)
+					.then((again) => {
+						restored = again;
+					})
+					.catch((error) => {
+						this.groups.delete(conversation);
+						throw error;
+					});
 			}
 			await group.opening;
 			signal?.throwIfAborted();
-			if (!first && (action === "new" || (action === "navigate" && !group.active))) await this.create(group);
+			if ((!first || restored) && (action === "new" || (action === "navigate" && !group.active)))
+				await this.create(group);
 			signal?.throwIfAborted();
-			return await this.act(group, command, scope, signal);
+			const reply = await this.act(group, command, scope, signal);
+			this.remember(group, conversation);
+			return reply;
 		} finally {
 			if (agent) group.agents--;
 			// Never deliver an answer (including an error containing page content)
@@ -391,8 +533,10 @@ class Project {
 
 	private async act(group: Group, command: Command, scope: Scope, signal?: AbortSignal): Promise<Reply> {
 		if (command.action === "state") {
-			if (group.active?.fitPane && command.pane) await group.active.resize(command.pane);
-			return { state: await this.watch(group, command.since, command.viewer) };
+			if (group.active?.fitPane && command.pane) await group.active.offer(command.viewer, command.pane);
+			const state = await this.watch(group, command.since, command.viewer, command.video);
+			this.remember(group, scope.conversation);
+			return { state };
 		}
 		if (command.action === "tabs") return { result: await this.state(group) };
 		if (command.action === "switch" || command.action === "close") {
@@ -411,12 +555,13 @@ class Project {
 		if (command.action === "diagnostics") return { result: tab.logs.read(command.panel) };
 		if (command.action === "fit") {
 			tab.fitPane = true;
+			tab.refit();
 			return {};
 		}
 		if (command.action === "resize") {
 			await tab.resize(command);
 			tab.fitPane = false;
-			return { result: tab.page.viewportSize() };
+			return { result: tab.size() };
 		}
 		const seen = "revision" in command ? command.revision : undefined;
 		const changed = "The page changed just before, so nothing was copied or pasted.";
@@ -439,30 +584,91 @@ export class BrowserEngine {
 	private root: string;
 	private chromium: typeof chromium;
 	private idleMs: number;
+	private tabs: TabStore;
+	private scales = new Map<string, number>();
 	constructor(root: string, browser: typeof chromium, idleMs = idleTimeout) {
 		this.root = root;
+		this.tabs = new TabStore(join(root, "tabs.json"));
 		this.chromium = browser;
 		this.idleMs = idleMs;
 	}
-	async run(scope: Scope, command: Command): Promise<Reply> {
-		let project = this.projects.get(scope.project);
-		if (!project) {
-			const profile = join(this.root, createHash("sha256").update(scope.project).digest("hex"));
-			project = new Project(
-				() =>
-					this.chromium.launchPersistentContext(profile, {
+	/** Runs `command`; with `remote`, in Chrome on that machine (`reach` reaches it now). */
+	async run(
+		scope: Scope,
+		command: Command,
+		remote?: { machine: string; reach: () => Promise<MachineHost> },
+	): Promise<Reply> {
+		const key = remote ? `${scope.project}@${remote.machine}` : scope.project;
+		const scale = (key: string) => this.scales.get(key) ?? 1;
+		// The device pixel ratio of the panes, for Chrome when it starts.
+		if (command.action === "state" && command.dpr)
+			this.scales.set(key, Math.min(2, Math.max(1, Math.round(command.dpr * 2) / 2)));
+		const name = createHash("sha256").update(scope.project).digest("hex");
+		const launch = remote
+			? () => launchRemote(this.chromium, remote.reach, name, scale(key))
+			: () =>
+					this.chromium.launchPersistentContext(join(this.root, name), {
 						channel: "chromium",
 						chromiumSandbox: true,
-						viewport,
+						// No emulated viewport: a tab's window is its size (`Tab.resize`), so its capture is what the page shows.
+						viewport: null,
 						headless: true,
-					}),
-				this.idleMs,
-			);
-			this.projects.set(scope.project, project);
+						args: [
+							...CAPTURE_ARGS,
+							`--window-size=${viewport.width},${viewport.height}`,
+							...(scale(key) !== 1 ? [`--force-device-scale-factor=${scale(key)}`] : []),
+						],
+					});
+		let project = this.projects.get(key);
+		if (!project) {
+			project = new Project(launch, this.idleMs, { tabs: this.tabs, key });
+			this.projects.set(key, project);
 		}
+		// The newest caller's way to the machine: an older one's may be gone.
+		project.launch = launch;
 		return project.run(scope, command);
 	}
+	/**
+	 * Copies the machine's own default Chrome profile (what sign-ins need) into this session's browser profile, or with
+	 * `use: false` removes it for a fresh one. The browser stops first and opens again at the next use, its tabs with it.
+	 */
+	async profile(
+		scope: Scope,
+		use: boolean,
+		remote?: { machine: string; reach: () => Promise<MachineHost> },
+	): Promise<string> {
+		const key = remote ? `${scope.project}@${remote.machine}` : scope.project;
+		// A new browser takes over at the next request, a pane's included, with the conversations' tabs.
+		const running = this.projects.get(key);
+		this.projects.delete(key);
+		await running?.close();
+		const name = createHash("sha256").update(scope.project).digest("hex");
+		if (!remote) {
+			const target = join(this.root, name);
+			return await new Promise((resolve, reject) =>
+				execFile("/bin/sh", ["-c", PROFILE_COPY, "sh", target, use ? "use" : "remove"], (error, stdout, stderr) =>
+					error ? reject(new Error(stderr.trim() || String(error))) : resolve(stdout.trim()),
+				),
+			);
+		}
+		const host = await remote.reach();
+		let output = "";
+		const result = await host.env.exec(
+			["/bin/sh", "-c", PROFILE_COPY, "sh", `${host.home}/.pi-roam-browser/${name}`, use ? "use" : "remove"],
+			{
+				onOutput: (text) => {
+					output += text;
+				},
+			},
+			BACKGROUND_CONTEXT,
+		);
+		if (!result.ok) throw new Error(String(result.error));
+		if (result.value.exitCode !== 0) throw new Error(output.trim() || `exit ${result.value.exitCode}`);
+		return output.trim();
+	}
+
 	async close() {
+		this.tabs.flush();
 		await Promise.all([...this.projects.values()].map((project) => project.close()));
 		this.projects.clear();
 	}

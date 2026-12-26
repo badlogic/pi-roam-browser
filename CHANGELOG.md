@@ -4,10 +4,18 @@
 
 ### Added
 
+- The browser runs on the session's machine: on another machine of your Pi (macOS or Linux, over its own connection) it starts the Chrome installed there, driven over a pipe (CDP as CBOR), without a debugging port.
+- Every tab reaches the pane as VP9 video (WebCodecs): at 1x while the page moves, sharp at the screen's density once it is still; it stops when no pane watches.
+- Each session has its own browser profile and Chrome; each conversation's tabs come back after a restart or an update.
+- `profile` (Admin only) copies the machine's default Chrome profile into the session's browser, or removes the copy.
+- With several panes on one tab, the last one to resize or open sets the page's size; the others show it letterboxed.
+
 - What you copy or cut in the page with Cmd or Ctrl+C and X goes to your own clipboard, as text. A page can't write there by itself, and Pi can't paste it.
 - Pasting a PNG or JPEG gives the page that picture, for chat boxes and editors that accept one.
 
 ### Changed
+
+- The JPEG/WebP screencast is gone: video is the only way a pane shows the page, also on This device.
 
 - Everyone who may message a session (Participant and above) can use its browser, not only the owner of a session shared with nobody.
 - The page streams faster: frames are sent as they are drawn, up to 30 a second, and neither a slow connection nor a busy page holds up the next one. Scrolling no longer waits for each step's round trip. Frames cross as raw bytes, smaller while the page moves and sharp once it is still.

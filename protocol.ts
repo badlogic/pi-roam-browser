@@ -1,8 +1,28 @@
-import { bytes, int, lit, num, obj, oneOf, opt, type Static, str, union } from "@earendil-works/pi-roam/v1";
+import {
+	bool,
+	bytes,
+	int,
+	lit,
+	num,
+	obj,
+	oneOf,
+	opt,
+	type Static,
+	str,
+	type ThingId,
+	union,
+} from "@earendil-works/pi-roam/v1";
 
 export type Scope = { project: string; conversation: string; folder: string; agent: boolean };
 /** A caller's scope, and what it may do beyond using the pages. */
-export type Access = Scope & { /** Moves files between pages and the folder. */ files: boolean; install: boolean };
+export type Access = Scope & {
+	/** Moves files between pages and the folder. */ files: boolean;
+	install: boolean;
+	/** Admin of the session's place, or the Pi's owner: may copy the machine's own Chrome profile in. */
+	admin?: boolean;
+	/** The machine Chrome runs on when it isn't This device. */
+	machine?: ThingId;
+};
 export type Point = { x: number; y: number };
 export type Viewport = { width: number; height: number };
 export type Region = Point & Viewport;
@@ -57,6 +77,7 @@ export const parameters = {
 	inspect: position,
 	upload: file,
 	download: file,
+	profile: { use: bool() },
 } as const;
 
 /** The tab a person sees, which may no longer be the active one once their command arrives. */
@@ -71,6 +92,10 @@ export const Command = union([
 		since: opt(int()),
 		pane: opt(obj(parameters.resize)),
 		viewer: opt(str({ min: 1, max: 64 })),
+		/** The pane's device pixel ratio, for a page as sharp as its screen. */
+		dpr: opt(num({ min: 0.5, max: 8 })),
+		/** The pane can show the tab's video (WebCodecs VP9). */
+		video: opt(bool()),
 	}),
 	obj({ action: oneOf("install", "pause", "resume", "fit") }),
 	obj({ action: lit("annotate"), ...inTab, ...position, width: opt(num()), height: opt(num()) }),
@@ -93,6 +118,7 @@ export const Command = union([
 	obj({ action: lit("inspect"), ...inTab, ...parameters.inspect }),
 	obj({ action: lit("upload"), ...parameters.upload }),
 	obj({ action: lit("download"), ...parameters.download }),
+	obj({ action: lit("profile"), ...parameters.profile }),
 ]);
 export type Command = Static<typeof Command>;
 export type BrowserState = {
@@ -104,8 +130,10 @@ export type BrowserState = {
 	/** Who acts now: `agent` while one of its calls runs, `paused` while a person keeps agents out. */
 	control: "agent" | "paused" | "idle";
 	revision: number;
-	/** The page as a picture: JPEG while it moves, WebP once it is still. */
+	/** The page's video: chunks from a key frame on (`packChunks`). */
 	frame?: Uint8Array<ArrayBuffer>;
+	/** Why the page can't be shown. */
+	error?: string;
 };
 export type Reply = {
 	state?: BrowserState;

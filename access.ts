@@ -1,5 +1,6 @@
 import {
 	type Ctx,
+	callerKeyOf,
 	forbidden,
 	type PiRoamPrincipal,
 	type Reference,
@@ -7,10 +8,17 @@ import {
 	until,
 	Workspace,
 } from "@earendil-works/pi-roam/v1";
-import { Project } from "@earendil-works/pi-roam/v1/coding";
-import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import { Machine, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import { callerKey, SessionAccess, type Things, WorkspaceKindOf } from "@earendil-works/pi-roam/v1/server";
+import {
+	callerKey,
+	callerOfPrincipal,
+	Gives,
+	SessionAccess,
+	type Things,
+	WorkspaceKindOf,
+} from "@earendil-works/pi-roam/v1/server";
+import { checkMachine } from "@earendil-works/pi-roam/v1/server/environments";
 import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import { messages } from "./messages.ts";
 import type { Access } from "./protocol.ts";
@@ -62,16 +70,33 @@ export async function browserScope(
 	const location = own !== undefined ? own : primary !== undefined ? primary : agent.location.value;
 	if (!location) throw denied();
 	const machine = await things.answerOf({ workspace: session, thing: location.machine, callerKey: caller }, ctx);
-	if (machine?.kind !== ThisDevice.name || !machine.ticks.includes(principal.kind === "worker" ? "work" : "read")) {
-		throw denied();
+	const local = machine?.kind === ThisDevice.name;
+	if (local) {
+		if (!machine.ticks.includes(principal.kind === "worker" ? "work" : "read")) throw denied();
+	} else {
+		// Another machine: computer use's rule, an agent needs Work there, a person Use.
+		const given = machine !== null && machine.implements === Machine.name ? machine : undefined;
+		checkMachine(location.machine, callerOfPrincipal(principal), given);
+	}
+	// Admin: the Pi's owner, or a person with Share (Admin) at the session's place. An agent acts for its session's
+	// people, so it counts as Admin where the Pi's owner has Share at the session's place (the owner's own sessions).
+	let admin = principal.kind === "person" && principal.person === owner;
+	if (!admin) {
+		const who = principal.kind === "person" ? caller : callerKeyOf({ kind: "person", person: owner });
+		const gives = await ctx.get(Gives, { workspace: info.parent, callerKey: who });
+		const answers = await until(gives.answers, (value) => value !== undefined, ctx);
+		admin = Object.values(answers).some((given) => given.ticks.includes("share"));
 	}
 	ctx.abortSignal?.throwIfAborted();
 	return {
-		project: parent.kind.value === Project.name ? info.parent : session,
+		// Each session has its own browser: its own profile and Chrome, its conversations' tabs inside it.
+		project: session,
+		admin,
 		conversation: `${session}:${conversation}`,
 		folder: location.folder,
 		agent: principal.kind === "worker",
-		files: principal.kind === "worker" || machine.ticks.includes("use"),
+		files: local && (principal.kind === "worker" || machine.ticks.includes("use")),
 		install: principal.kind === "person" && principal.person === owner,
+		...(local ? {} : { machine: location.machine }),
 	};
 }

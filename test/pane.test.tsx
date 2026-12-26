@@ -101,7 +101,8 @@ it("leaves Pi's hover alone while it acts; forwards scaled clicks, text, keys an
 	select(50, 90);
 	state.control = "idle";
 	await page.screen.findByText("You and Pi share this browser");
-	assert.match(page.screen.getByAltText("Browser page").getAttribute("src")!, /^blob:/);
+	// The page is video, drawn into a canvas.
+	assert.equal(page.screen.getByLabelText("Browser page").tagName, "CANVAS");
 	fireEvent.pointerMove(surface, { clientX: 75, clientY: 87 });
 	fireEvent.pointerMove(surface, { clientX: 78, clientY: 89 });
 	fireEvent.keyDown(surface, { key: "x" });
@@ -618,7 +619,7 @@ it("keeps frames and diagnostics tied to their tab when switching", async () => 
 	state.frame = undefined;
 	await page.screen.findByText("Waiting for page…");
 	assert.equal(page.screen.queryByText("entry: console"), null);
-	assert.equal(page.screen.queryByAltText("Browser page"), null);
+	assert.equal(page.screen.queryByLabelText("Browser page"), null);
 });
 
 it("uses the project path and selector for upload and download", async () => {
@@ -648,5 +649,5 @@ it("offers a one-click install then opens the first tab", async () => {
 	);
 	await page.screen.findByText("Chromium required");
 	await click("Install Chromium");
-	await page.screen.findByAltText("Browser page");
+	await page.screen.findByLabelText("Browser page");
 });

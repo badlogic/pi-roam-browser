@@ -26,6 +26,7 @@ export const BROWSER_SWITCHES = [
 	"inspect",
 	"upload",
 	"download",
+	"profile",
 ] as const;
 export const BrowserToolsKind = browserPlugin.thing("tools", toolSwitches(BROWSER_SWITCHES, "Browser tools"));
 

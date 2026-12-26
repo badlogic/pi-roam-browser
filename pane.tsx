@@ -233,6 +233,8 @@ export function BrowserPane({ run, send }: BrowserProps) {
 		error,
 		setError,
 		connectionError,
+		video,
+		videoProblem,
 	} = useBrowser(run);
 	const [tool, setTool] = useState<Tool>();
 	const [output, setOutput] = useState<{ tab: string; tool: Tool; text: string }>();
@@ -342,6 +344,11 @@ export function BrowserPane({ run, send }: BrowserProps) {
 	const pins = draft && !notes.some((n) => n.id === draft.id) ? [...notes, draft] : notes;
 	return (
 		<div className={styles.pane} ref={pane}>
+			{(state?.error || videoProblem) && (
+				<div className={styles.error} role="alert">
+					{state?.error ?? videoProblem}
+				</div>
+			)}
 			{error && (
 				<div className={styles.error} role="alert">
 					{error}
@@ -408,7 +415,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 						<Screen
 							key={state.active}
 							hover={state.control !== "agent"}
-							frame={state.frame}
+							video={video}
 							viewport={state.viewport}
 							pendingSize={state.fitPane && !showNotes ? pendingSize : undefined}
 							mode={showNotes ? "annotate" : tool === "elements" ? "inspect" : undefined}

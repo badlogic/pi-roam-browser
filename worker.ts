@@ -51,6 +51,8 @@ const descriptions: Record<Tool, string> = {
 	inspect: "Inspect the element at a viewport point: selector, attributes, bounds and computed styles.",
 	upload: "Set a file input by Playwright selector to an existing project-relative file.",
 	download: "Click a Playwright selector and save its download to a new project-relative path in an existing folder.",
+	profile:
+		"Admin only. use: true copies the sign-ins of the machine's own default Chrome profile (cookies, saved logins, local storage, preferences; no caches) into this session's browser, which restarts; use: false removes the copy and goes back to a fresh profile. The original profile is never changed.",
 };
 
 const output: Partial<Record<Tool, Schema>> = {

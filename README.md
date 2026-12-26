@@ -19,7 +19,12 @@ In **Plugins → Add plugin**, paste the following source, review it and install
 git:github.com/badlogic/pi-roam-browser@main
 ```
 
-Open a session with a working folder on **This device**, then choose **+ → Browser**. Select **Install Chromium** if prompted. The plugin downloads Playwright's matching Chromium build on the Pi Roam server. It doesn't use your personal Chrome profile.
+Open a session, then choose **+ → Browser**. The browser runs on the session's machine:
+
+- **This device:** Playwright's matching Chromium on the Pi Roam server. Select **Install Chromium** if prompted.
+- **Another machine of your Pi** (a Radius machine or an SSH host, macOS or Linux): the Chrome or Chromium installed there, started over the machine's own connection, as the computer use plugin starts its driver. Nothing else is installed there. `localhost` in the browser is then that machine's.
+
+Each session has its own browser: its own profile (a fresh one, not your personal Chrome profile) and its own Chrome, with each conversation's tabs inside it.
 
 - **Requirements:** Pi Roam 1.10 or later in the 1.x series, network access for installation, and a host that supports sandboxed Chromium. For Linux setup, see [Contributing](CONTRIBUTING.md#run-locally).
 - **Updates:** `@main` follows the branch when you update the plugin. To stay on one version, replace `@main` with a commit. Install only sources you trust: plugin code runs on the server.
@@ -30,7 +35,7 @@ Open a session with a working folder on **This device**, then choose **+ → Bro
 
 Pi's browser tools open the pane without moving focus out of chat. You can also enter an HTTP(S) URL yourself. `localhost` means the machine running Pi Roam.
 
-- **Use it together.** You and Pi work on the same page at the same time: click, type and scroll whenever you like. To keep Pi out, for example while you type a password, click **Pause Pi**: its browser tools stop across the project until you click **Resume**, also when you close the pane.
+- **Use it together.** You and Pi work on the same page at the same time: click, type and scroll whenever you like. To keep Pi out, for example while you type a password, click **Pause Pi**: its browser tools stop across the session until you click **Resume**, also when you close the pane.
 - **Copy and paste.** Your copy, cut and paste keys work between the page and your own clipboard, and a Mac's shortcuts, such as Cmd+A or Option+Backspace, do what they do on a Mac.
 - **Use it on a phone.** Tap to click, swipe to scroll, pinch to zoom. Hold, then drag to select text or move something. Zooming only magnifies your view.
 - **Give feedback.** Select **Annotate**, click an element or drag over a region, and save a comment. Edit or remove numbered comments before **Send to Pi**. Send drafts before closing the pane or switching conversations.
@@ -49,7 +54,9 @@ Drag the divider to change the page's actual viewport. Click the dimensions for 
 
 ## Limitations
 
-- **Sessions on This device only.** Chromium runs on the Pi Roam server, as the server's user and on its network. A session that works in a sandbox or on another machine can't use it: the browser would give its agents a way out to the server and its local services, and file transfers would open the folder's path on the wrong machine.
+- **The session's machine, as its user.** The browser runs where the session works: on This device as the server's user and on its network, on another machine as the account Pi's connection there runs as. Only macOS and Linux machines; not Windows, and not Gondolin sandboxes yet.
+- **File transfers on This device only.** On another machine, upload and download aren't offered yet.
+- **Another machine needs Chrome.** It uses the installed Google Chrome or Chromium; the pane says so if there is none. On a Mac it runs headless; with `PI_ROAM_BROWSER_HEADED=1` in the Pi Roam server's environment it runs with windows instead, hidden (a second Chrome icon shows in the Dock while it runs), which draws more frames a second.
 - **Chromium is not part of the install.** The owner clicks **Install Chromium** once, and again when an update brings a newer Playwright. Agents can't install it.
 - **Linux may need system libraries.** If Chromium reports `error while loading shared libraries`, run this once on the server, in the plugin's folder: `sudo npx playwright install-deps chromium`.
 - **It reaches what the server reaches,** `localhost` and the local network included. There is no list of allowed sites. That adds little where Pi has a shell on the server anyway. In a session where you switched the shell off, switch **Browser tools** off too, and share it only with people who may use the browser: the switches stop agents, not the pane.
@@ -59,14 +66,16 @@ Drag the divider to change the page's actual viewport. Click the dimensions for 
 - **Copying takes the keyboard, and copies text only.** What you copy or cut with Cmd or Ctrl+C and X goes to your own clipboard, without pictures or formatting. A page's own **Copy** button doesn't reach it. Your browser may refuse, for example where Pi Roam isn't on HTTPS; the pane then says so.
 - **Pasting takes text or one picture.** Up to 300,000 characters, or a PNG or JPEG for pages that accept pasted pictures; one over 1 MB goes in as a JPEG. The page gets a normal paste event, but one made by a script (`isTrusted` is false). A long text goes in line by line, which takes seconds, on the few sites whose security policy lets no script insert HTML (`trusted-types 'none'`, or a list of names).
 - **On a Mac, Ctrl+A selects everything** in a field where Chromium runs on Linux or Windows, instead of going to the start of the line. The other Ctrl keys for moving in a text don't work there either.
-- **Pictures only.** No sound, at most 30 frames a second, and text is slightly soft while the page moves.
-- **Restarts close tabs.** So do plugin updates and 30 minutes without interaction. Sign-ins and site data stay.
+- **Video, no sound.** The page reaches the pane as VP9 video (WebCodecs), at most 30 frames a second: at 1x while it moves, at your screen's density once it is still. Your browser needs a WebCodecs VP9 decoder (current Chrome, Edge, Firefox and Safari have one); the pane says so where it hasn't. The video stops a moment after the last pane closes.
+- **Tabs come back.** Plugin updates, restarts and 30 minutes without interaction close Chrome; each conversation's tabs (address, order, the active one) open again at the next use. Sign-ins and site data stay.
 
 ## Before you sign in
 
-**Everyone who may message the session can use its browser,** with the project's sign-ins: where Pi has a shell on the server, they could ask it to do the same. Viewers can't. Moving files from the pane needs hands-on access to This device, and only the owner installs Chromium.
+**Everyone who may message the session can use its browser,** with the session's sign-ins: where Pi has a shell on the server, they could ask it to do the same. Viewers can't. Moving files from the pane needs hands-on access to This device, and only the owner installs Chromium.
 
-**Use test accounts.** Conversations have separate tabs but share a project's sign-ins and site storage. The conversation picker switches between the main agent and its subagents. A session without a project has its own profile. After 30 minutes without interaction Chromium closes, discarding tabs but keeping site data in `rolandkakonyi.browser/` under Pi's data directory.
+**Use test accounts.** Conversations have separate tabs but share their session's sign-ins and site storage: whatever you sign in to in one conversation, Pi and everyone who may message the session can use in every conversation of it. Each session has its own profile, in `rolandkakonyi.browser/` under Pi's data directory on This device, or in `~/.pi-roam-browser/` on another machine. A profile stays when its session is archived or removed, until removed by hand.
+
+**Your own Chrome profile, copied.** An Admin of the session's place (or the Pi's owner; an agent where the owner is Admin there) can ask Pi to copy the machine's default Chrome profile into the session's browser (the `profile` tool): its cookies, saved logins, local storage and preferences, no caches. Everyone who may message the session can then act as you on those sites. The original is only read. On a Mac, Chrome encrypts cookies with a key in your Keychain, which a Chrome started by Pi may not get: sign-ins may not carry over.
 
 **Check the whole screen before sending.** Each comment includes a full viewport JPEG, the URL, coordinates and available DOM and style details. Previously sent messages can be seen if you share the session later.
 
@@ -74,7 +83,7 @@ Unless you pause Pi, it can read everything you do in the page. **Pause Pi** sto
 
 ## Agent tools
 
-Pi Roam exposes `rolandkakonyi__browser__tools` through code mode. Use **Browser tools** in Settings to switch individual tools off. `evaluate` executes arbitrary JavaScript expressions, including promises, in the active page. It can read or change authenticated site data. Disabling it does not prevent other interactions with signed-in sites.
+Pi Roam exposes `rolandkakonyi__browser__tools` through code mode. Use **Browser tools** in Settings to switch individual tools off. `evaluate` executes arbitrary JavaScript expressions, including promises, in the active page. It can read or change authenticated site data. Disabling it does not prevent other interactions with signed-in sites. `profile` (Admin only) copies the machine's own Chrome profile in with `use: true`, and removes the copy with `use: false`.
 
 ```js
 await tools.rolandkakonyi__browser__tools__navigate({ url: 'http://localhost:3000' });

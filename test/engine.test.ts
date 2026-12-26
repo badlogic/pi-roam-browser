@@ -50,12 +50,29 @@ async function fixture(t: TestContext, idle?: number) {
 	const scope = { folder, conversation: "main", project: "project", agent: true };
 	const run = (command: Command, override?: Partial<Scope>) => engine.run({ ...scope, ...override }, command);
 	const human = (command: Command) => run(command, { agent: false });
-	const state = async (since?: number) => (await human({ action: "state", since })).state!;
+	// As a mounted pane asks: by its own name, so it gets the tab's video.
+	const state = async (since?: number) => (await human({ action: "state", since, viewer: "pane" })).state!;
 	const evaluate = async (script: string) => (await run({ action: "evaluate", script })).result;
 	return { url, run, human, evaluate, state, engine, folder, root, slow: slow.promise };
 }
 
-const format = (frame: Uint8Array) => (frame[0] === 0xff ? "jpeg" : "webp");
+/** A frame's video chunks: their sizes and whether each is a key frame (`packChunks`). */
+function chunks(frame: Uint8Array) {
+	assert.deepEqual([...frame.subarray(0, 3)], [0, 0x50, 0x56], "a packet of video chunks");
+	const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+	const list: { seq: number; key: boolean; width: number; height: number }[] = [];
+	let at = 6;
+	for (let i = 0; i < view.getUint16(4); i++) {
+		list.push({
+			seq: view.getUint32(at),
+			key: frame[at + 4] === 1,
+			width: view.getUint16(at + 5),
+			height: view.getUint16(at + 7),
+		});
+		at += 13 + view.getUint32(at + 9);
+	}
+	return list;
+}
 
 async function until(state: () => Promise<BrowserState>, matches: (snapshot: BrowserState) => boolean) {
 	const deadline = Date.now() + 5000;
@@ -70,24 +87,29 @@ async function until(state: () => Promise<BrowserState>, matches: (snapshot: Bro
 test("pane measurements resize automatic tabs without pausing or replacing an agent's viewport", async (t) => {
 	const { human, run, evaluate } = await fixture(t);
 	const pane = { width: 509, height: 714 };
-	const first = (await human({ action: "state", pane })).state!;
+	const measure = () => human({ action: "state", pane, viewer: "pane" });
+	const first = (await measure()).state!;
 	assert.equal(first.control, "idle");
 	assert.deepEqual(await evaluate("[innerWidth, innerHeight]"), [509, 714]);
 	await run({ action: "resize", width: 375, height: 720 });
-	const fixed = (await human({ action: "state", pane })).state!;
+	const fixed = (await measure()).state!;
 	assert.equal(fixed.fitPane, false);
 	assert.deepEqual(await evaluate("[innerWidth, innerHeight]"), [375, 720]);
 	await run({ action: "new" });
-	assert.deepEqual((await human({ action: "state", pane })).state!.viewport, pane);
+	assert.deepEqual((await measure()).state!.viewport, pane);
 	await run({ action: "switch", tab: first.active });
-	assert.equal((await human({ action: "state", pane })).state!.fitPane, false);
+	assert.equal((await measure()).state!.fitPane, false);
+	// A request without a pane's name (an agent's, a check) never sizes the page.
+	await run({ action: "new" });
+	await human({ action: "state", pane: { width: 300, height: 300 } });
+	assert.deepEqual(await evaluate("[innerWidth, innerHeight]"), [1280, 800]);
 });
 
 test("Chromium renders revisioned frames, accepts input and captures matching DOM, style and region data", async (t) => {
 	const { url, run, human, state, evaluate } = await fixture(t);
 	await run({ action: "navigate", url });
 	const initial = await until(state, (s) => !!s.frame);
-	assert.equal(format(initial.frame!), "webp");
+	assert.ok(chunks(initial.frame!)[0]!.key, "a pane's video starts with a key frame");
 	assert.equal(initial.tabs[0].title, "Browser test");
 	const after = await state(initial.revision);
 	assert.equal(Boolean(after.frame), after.revision !== initial.revision);
@@ -624,24 +646,35 @@ test("the owner and an agent use one page at the same time", async (t) => {
 	assert.equal(await evaluate("document.querySelector('#button').textContent"), "Done");
 });
 
-test("a pane's requests each get the next frame, even while the page is busy, or an answer without one", async (t) => {
+test("a pane gets every chunk once, in order from a key frame, even while the page is busy", async (t) => {
 	const { url, run, human } = await fixture(t);
 	await run({ action: "navigate", url });
 	const watch = async (viewer: string, since?: number) => (await human({ action: "state", viewer, since })).state!;
 	let shown = await watch("a");
 	while (!shown.frame) shown = await watch("a");
-	// Until the page is still, then nobody waits for good.
-	for (let next = shown; next.frame; next = await watch("a", shown.revision)) shown = next;
-	assert.ok((await watch("b")).frame, "another pane has its own turn");
-	const waiting = Promise.all([1, 2, 3].map(() => watch("a", shown.revision)));
-	await human({
+	const first = chunks(shown.frame!);
+	assert.ok(first[0]!.key);
+	const sent = first.map((chunk) => chunk.seq);
+	const joined = await (async () => {
+		for (;;) {
+			const { frame } = await watch("b");
+			if (frame) return chunks(frame);
+		}
+	})();
+	assert.ok(joined[0]!.key, "another pane starts at a key frame of its own");
+	const moving = human({
 		action: "evaluate",
 		script:
-			"for (let i = 1; i < 6; i++) setTimeout(() => (document.body.style.background = 'hsl(' + i * 50 + ' 80% 50%)'), i * 45)",
+			"for (let i = 1; i < 8; i++) setTimeout(() => (document.body.style.background = 'hsl(' + i * 40 + ' 80% 50%)'), i * 45)",
 	});
-	const frames = (await waiting).filter((state) => state.frame).map((state) => state.revision);
-	assert.ok(frames.length > 1, "a later request gets a later frame");
-	assert.equal(new Set(frames).size, frames.length);
+	// Three requests at once, as a pane's lanes ask: what each gets, none gets again.
+	for (let round = 0; round < 6; round++) {
+		const answers = await Promise.all([1, 2, 3].map(() => watch("a", shown.revision)));
+		for (const answer of answers) if (answer.frame) sent.push(...chunks(answer.frame).map((chunk) => chunk.seq));
+	}
+	await moving;
+	assert.equal(new Set(sent).size, sent.length, "no chunk twice");
+	assert.ok(sent.length > first.length, "the moving page sent more");
 	const busy = human({
 		action: "evaluate",
 		script: "(() => { const end = Date.now() + 1500; while (Date.now() < end); })()",
@@ -652,15 +685,15 @@ test("a pane's requests each get the next frame, even while the page is busy, or
 	await busy;
 });
 
-test("a moving page streams as JPEG and is sent sharp once it is still, then nothing more", async (t) => {
+test("a moving page streams as video, and once it is still a sharp key frame follows, then nothing more", async (t) => {
 	const { url, run, human } = await fixture(t);
 	await run({ action: "navigate", url });
 	const watch = async () => (await human({ action: "state", viewer: "a", since: 1 })).state!;
 	const settled = async () => {
-		const seen: string[] = [];
-		for (let quiet = 0; quiet < 4; ) {
+		const seen: ReturnType<typeof chunks> = [];
+		for (let quiet = 0; quiet < 6; ) {
 			const { frame } = await watch();
-			if (frame) seen.push(format(frame));
+			if (frame) seen.push(...chunks(frame));
 			quiet = frame ? 0 : quiet + 1;
 		}
 		return seen;
@@ -672,12 +705,12 @@ test("a moving page streams as JPEG and is sent sharp once it is still, then not
 			"for (let i = 1; i < 12; i++) setTimeout(() => (document.body.style.background = 'hsl(' + i * 30 + ' 80% 50%)'), i * 40)",
 	});
 	const moved = await settled();
-	assert.ok(moved.filter((kind) => kind === "jpeg").length > 3, moved.join());
-	assert.equal(moved.at(-1), "webp");
+	assert.ok(moved.filter((chunk) => !chunk.key).length > 3, JSON.stringify(moved));
+	assert.ok(moved.at(-1)!.key, "the still picture comes as a key frame");
 	assert.deepEqual(await settled(), []);
-	// One change alone comes sharp at once.
+	// One change alone comes sharp too.
 	await human({ action: "evaluate", script: "document.querySelector('#button').textContent = 'Changed'" });
-	assert.equal((await settled()).at(-1), "webp");
+	assert.ok((await settled()).at(-1)!.key);
 });
 
 test("a pause blocks all project agents, interrupts pending actions and discards private diagnostics on resume", async (t) => {
@@ -734,5 +767,9 @@ test("pane polling does not keep an idle profile alive or end a pause", async (t
 	await assert.rejects(run({ action: "new" }), /paused/);
 	await human({ action: "resume" });
 	await run({ action: "new" });
-	assert.equal((await state()).tabs.length, 1);
+	// The tab that was open comes back beside the new one.
+	assert.deepEqual(
+		(await state()).tabs.map((tab) => tab.url),
+		[url, "about:blank"],
+	);
 });

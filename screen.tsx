@@ -3,12 +3,14 @@ import { keyReader } from "./keys.ts";
 import styles from "./pane.module.css";
 import type { Command, Point, Region, Viewport } from "./protocol.ts";
 import { pagePoint, useTouch } from "./touch.ts";
+import type { VideoSink } from "./video-sink.ts";
 
 /** What a person does in the tab they see. */
 export type InTab = Extract<Command, { action: "mouse" | "scroll" | "key" | "type" | "annotate" | "inspect" }>;
 
 type ScreenProps = {
-	frame: Uint8Array<ArrayBuffer>;
+	/** Where the tab's video is decoded. */
+	video: VideoSink;
 	viewport: Viewport;
 	pendingSize?: React.RefObject<Viewport | undefined>;
 	mode: "annotate" | "inspect" | undefined;
@@ -32,17 +34,16 @@ export function bounds(region: Region, viewport: Viewport) {
 	};
 }
 
-export function Screen({ frame, viewport, pendingSize, mode, hover, action, paste, children }: ScreenProps) {
+export function Screen({ video, viewport, pendingSize, mode, hover, action, paste, children }: ScreenProps) {
 	const stage = useRef<HTMLDivElement>(null);
 	const surface = useRef<HTMLDivElement>(null);
 	const field = useRef<HTMLTextAreaElement>(null);
 	const [readKey] = useState(() => keyReader(/^(Mac|iPhone|iPad|iPod)/.test(navigator.platform)));
-	const image = useRef<HTMLImageElement>(null);
+	const canvas = useRef<HTMLCanvasElement>(null);
 	useLayoutEffect(() => {
-		const url = URL.createObjectURL(new Blob([frame], { type: frame[0] === 0xff ? "image/jpeg" : "image/webp" }));
-		image.current!.src = url;
-		return () => URL.revokeObjectURL(url);
-	}, [frame]);
+		video.attach(canvas.current ?? undefined);
+		return () => video.attach(undefined);
+	}, [video]);
 	const [height, setHeight] = useState<number>();
 	// Container query lengths can resolve to zero while Pi creates the split.
 	useLayoutEffect(() => {
@@ -178,7 +179,19 @@ export function Screen({ frame, viewport, pendingSize, mode, hover, action, past
 						}}
 						onCompositionEnd={takeText}
 					/>
-					<img ref={image} alt="Browser page" draggable={false} />
+					<canvas
+						ref={canvas}
+						role="img"
+						aria-label="Browser page"
+						// A frame of another shape (a page not yet at this pane's size) is scaled evenly, never squashed.
+						style={{
+							display: "block",
+							width: "100%",
+							height: "100%",
+							objectFit: "contain",
+							pointerEvents: "none",
+						}}
+					/>
 				</div>
 				{selection && <div className={styles.region} style={bounds(selection, viewport)} />}
 				{children}

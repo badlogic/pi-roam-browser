@@ -52,8 +52,10 @@ it("lets in the session's own agent and whoever may message it, and checks that 
 	const worker = { kind: "worker", session } as const;
 	const scope = (principal: PiRoamPrincipal, at: SessionId = session, conversation = ROOT_CONVERSATION) =>
 		server.host.root((ctx) => browserScope(things, at, conversation, ctx), context, { principal });
+	// Each session has its own browser (profile and Chrome).
 	const expected = {
-		project: project.workspace,
+		project: session,
+		admin: true,
 		folder: server.home,
 		conversation: `${session}:${ROOT_CONVERSATION}`,
 		agent: false,
@@ -98,8 +100,9 @@ it("lets in the session's own agent and whoever may message it, and checks that 
 		person(server, { name, in: [session], role }, context);
 	await assert.rejects(scope(await add("Viewer", "viewer")), denied);
 	const participant = await add("Participant", "participant");
-	assert.deepEqual(await scope(participant), { ...expected, files: false, install: false });
-	assert.deepEqual(await scope(await add("Editor", "editor")), { ...expected, install: false });
+	// Neither has Share (Admin) at the session's place: they can't copy a machine's Chrome profile in.
+	assert.deepEqual(await scope(participant), { ...expected, files: false, install: false, admin: false });
+	assert.deepEqual(await scope(await add("Editor", "editor")), { ...expected, install: false, admin: false });
 	// Company changes nothing for those already here, and opens no other session.
 	assert.deepEqual(await scope(user), expected);
 	assert.deepEqual(await scope(worker), agentAccess);
