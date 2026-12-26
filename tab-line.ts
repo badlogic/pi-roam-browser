@@ -47,6 +47,15 @@ export class TabLine {
 		return promise;
 	}
 
+	/** Takes back a command that was not sent yet, and tells whether it could. */
+	cancel(command: Command): boolean {
+		const at = this.waiting.findIndex((entry) => entry.command === command);
+		if (at < 0) return false;
+		const [entry] = this.waiting.splice(at, 1);
+		entry.answer();
+		return true;
+	}
+
 	private next() {
 		for (let entry = this.waiting[0]; entry; entry = this.waiting[0]) {
 			const scrolls = [entry, ...this.sent].every(({ command }) => command.action === "scroll");

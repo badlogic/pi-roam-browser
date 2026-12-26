@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { afterEach, beforeEach, it, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { fireEvent, waitFor } from "@testing-library/dom";
@@ -58,8 +58,8 @@ async function render() {
 				if (tab === "1") await hanging.until;
 				break;
 			case "key":
-				if (copied.hangs) await hanging.until;
 				if (copied.fails) throw new Error("The page isn't answering");
+				if (copied.hangs && tab === "1") return { copied: await hanging.until?.then(() => "slow") };
 				return { copied: copied.text };
 			case "diagnostics":
 				return { result: [`entry: ${command.panel}`] };
@@ -124,7 +124,8 @@ it("leaves Pi's hover alone while it acts; forwards scaled clicks, text, keys an
 	]);
 });
 
-it("a copy or cut key writes what the page copied into the person's clipboard, or says that it couldn't", async (t) => {
+/** The person's own clipboard, which jsdom lacks. */
+function ownClipboard(t: TestContext) {
 	const own: { clipboard: string; refuses: boolean; asked: number } = { clipboard: "mine", refuses: false, asked: 0 };
 	class ClipboardItem {
 		readonly data: Record<string, Promise<Blob>>;
@@ -147,6 +148,11 @@ it("a copy or cut key writes what the page copied into the person's clipboard, o
 		else Reflect.deleteProperty(navigator, "clipboard");
 		Reflect.deleteProperty(globalThis, "ClipboardItem");
 	});
+	return own;
+}
+
+it("a copy or cut key writes what the page copied into the person's clipboard, or says that it couldn't", async (t) => {
+	const own = ownClipboard(t);
 	const { commands, copied } = await render();
 	const field = page.screen.getByLabelText("Type into the page");
 	const press = (key: string) => fireEvent.keyDown(field, { key, ctrlKey: true });
@@ -267,7 +273,7 @@ it("a copy that gets no answer is given up, and holds up no other tab", async ()
 	state.tabs = [...state.tabs, { id: "2", title: "Other", url: "https://example.com" }];
 	const hang = Promise.withResolvers<void>();
 	hanging.until = hang.promise;
-	Object.assign(copied, { hangs: true, text: "much too late" });
+	copied.hangs = true;
 	const field = () => page.screen.getByLabelText("Type into the page");
 	const first = field();
 	fireEvent.keyDown(first, { key: "c", ctrlKey: true });
@@ -285,6 +291,68 @@ it("a copy that gets no answer is given up, and holds up no other tab", async ()
 		{ action: "paste", revision: 8, text: "copied since", tab: "2" },
 	]);
 	hang.resolve();
+});
+
+it("a cut that waited too long is never made, and one that was made still gives its text", async (t) => {
+	const own = ownClipboard(t);
+	const { commands, hanging, copied } = await render();
+	const field = page.screen.getByLabelText("Type into the page");
+	const hang = Promise.withResolvers<void>();
+	hanging.until = hang.promise;
+	fireEvent.keyDown(field, { key: "a" });
+	fireEvent.keyDown(field, { key: "x", ctrlKey: true });
+	await page.screen.findByText(/^Nothing was copied/, undefined, { timeout: 5000 });
+	hang.resolve();
+	fireEvent.keyDown(field, { key: "b" });
+	await waitFor(() => assert.equal(commands.length, 2));
+	assert.deepEqual(commands.splice(0), [
+		{ action: "type", text: "a" },
+		{ action: "type", text: "b" },
+	]);
+
+	const slow = Promise.withResolvers<void>();
+	hanging.until = slow.promise;
+	copied.hangs = true;
+	fireEvent.keyDown(field, { key: "x", ctrlKey: true });
+	await page.screen.findByText(/not in your clipboard yet/, undefined, { timeout: 5000 });
+	assert.equal(own.clipboard, "mine");
+	slow.resolve();
+	await waitFor(() => assert.equal(own.clipboard, "slow"));
+	await waitFor(() => assert.ok(page.screen.queryByText(/not in your clipboard yet/) === null));
+});
+
+it("an older copy that answers later doesn't replace a newer one, unless that copied nothing", async (t) => {
+	const own = ownClipboard(t);
+	const { commands, hanging, copied, state } = await render();
+	state.tabs = [...state.tabs, { id: "2", title: "Other", url: "https://example.com" }];
+	const field = () => page.screen.getByLabelText("Type into the page");
+	const show = async (tab: string) => {
+		const before = field();
+		Object.assign(state, { active: tab, revision: state.revision + 1, frame: new Uint8Array([0xff]) });
+		await waitFor(() => assert.ok(field() !== before));
+	};
+	const copy = () => fireEvent.keyDown(field(), { key: "c", ctrlKey: true });
+	copied.hangs = true;
+	for (const [newer, expected] of [
+		["newer", "newer"],
+		[undefined, "slow"],
+	]) {
+		const hang = Promise.withResolvers<void>();
+		hanging.until = hang.promise;
+		own.clipboard = "mine";
+		commands.length = 0;
+		copy();
+		await show("2");
+		copied.text = newer;
+		copy();
+		await waitFor(() => assert.equal(own.clipboard, newer ?? "mine"));
+		fireEvent.paste(field(), { clipboardData: { getData: () => own.clipboard, files: [] } });
+		hang.resolve();
+		await waitFor(() => assert.equal(commands.length, 3));
+		assert.equal((commands[2] as { text?: string }).text, expected);
+		await waitFor(() => assert.equal(own.clipboard, expected));
+		await show("1");
+	}
 });
 
 it("leaving a page waits for what was typed before", async () => {

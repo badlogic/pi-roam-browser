@@ -221,8 +221,19 @@ function Pin({
 }
 
 export function BrowserPane({ run, send }: BrowserProps) {
-	const { pane, pendingSize, state, installation, installing, install, act, error, setError, connectionError } =
-		useBrowser(run);
+	const {
+		pane,
+		pendingSize,
+		state,
+		installation,
+		installing,
+		install,
+		act,
+		cancel,
+		error,
+		setError,
+		connectionError,
+	} = useBrowser(run);
 	const [tool, setTool] = useState<Tool>();
 	const [output, setOutput] = useState<{ tab: string; tool: Tool; text: string }>();
 	const active = state?.active ?? "";
@@ -256,36 +267,52 @@ export function BrowserPane({ run, send }: BrowserProps) {
 	}
 	/** The copy whose text is not in the person's clipboard yet. */
 	const copying = useRef<Promise<Reply | undefined>>(undefined);
+	/** How many copies there were, and which of them the person's clipboard has. */
+	const copied = useRef({ count: 0, written: 0 });
 	async function copy(command: Extract<Command, { action: "key" }>) {
-		const { promise: reply, resolve } = Promise.withResolvers<Reply | undefined>();
-		// An answer that comes much later must not replace what the person has copied since, nor hold up a paste.
+		const mine = { ...command, tab: active, revision: state?.revision };
+		const number = ++copied.current.count;
+		const before = copying.current;
+		const reply = act(mine);
+		// A paste waits for it only so long, and gets nothing then. A cut may already have been made, so its text still counts.
+		const { promise: soon, resolve } = Promise.withResolvers<Reply | undefined>();
+		const done = () => {
+			if (copying.current === soon) copying.current = undefined;
+		};
+		const slow = "The page is slow to answer. What you copied is not in your clipboard yet.";
 		const late = setTimeout(() => {
-			setError("Nothing was copied, because the page isn't answering.");
+			setError(cancel(mine) ? "Nothing was copied, because the page isn't answering." : slow);
 			resolve(undefined);
+			done();
 		}, copyMs);
-		void act({ ...command, tab: active, revision: state?.revision }).then((reply) => {
+		copying.current = soon;
+		const text = reply.then((reply) => {
 			clearTimeout(late);
-			resolve(reply);
+			setError((error) => (error === slow ? "" : error));
+			// Where nothing was selected, the copy before it stands.
+			resolve(reply && !reply.copied ? (before ?? reply) : reply);
+			if (!reply?.copied || number < copied.current.written) return undefined;
+			copied.current.written = number;
+			return reply.copied;
 		});
-		copying.current = reply;
 		try {
-			await writeCopied(reply.then((reply) => reply?.copied));
+			await writeCopied(text);
 		} catch (reason) {
 			setError((reason as Error).message);
 		}
-		if (copying.current === reply) copying.current = undefined;
+		done();
 	}
 	function paste(text: string, file?: File) {
-		const copied = copying.current;
-		if (!text && !file && !copied) return;
+		const pending = copying.current;
+		if (!text && !file && !pending) return;
 		const command: Extract<Command, { action: "paste" }> = {
 			action: "paste",
 			tab: active,
 			revision: state?.revision,
 		};
 		async function load() {
-			const reply = await copied;
-			if (copied && !reply) throw new Error("Nothing was pasted, because the copy just before it failed.");
+			const reply = await pending;
+			if (pending && !reply) throw new Error("Nothing was pasted, because the copy just before it isn't done.");
 			command.text = reply?.copied ?? text;
 			const [length, limit] = [command.text.length, pasteLimit].map((n) => n.toLocaleString("en"));
 			if (command.text.length > pasteLimit)

@@ -95,5 +95,19 @@ export function useBrowser(run: Run) {
 		lines.current.set(command.tab, line);
 		return line.add(command, run, ready);
 	}
-	return { pane, pendingSize, state, installation, installing, install, act, error, setError, connectionError };
+	/** Takes back what waits in a tab, and tells whether it was not sent yet. */
+	const cancel = (command: Command & { tab: string }) => lines.current.get(command.tab)?.cancel(command) ?? false;
+	return {
+		pane,
+		pendingSize,
+		state,
+		installation,
+		installing,
+		install,
+		act,
+		cancel,
+		error,
+		setError,
+		connectionError,
+	};
 }
