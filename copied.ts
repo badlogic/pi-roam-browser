@@ -1,6 +1,7 @@
 import type { ElementHandle, Frame, Page } from "playwright";
 
-async function focusedFrame(page: Page): Promise<Frame> {
+/** The frame the keyboard types into. */
+export async function focusedFrame(page: Page): Promise<Frame> {
 	let frame = page.mainFrame();
 	for (;;) {
 		const focused = await frame.evaluateHandle(() => {

@@ -78,11 +78,11 @@ export function useBrowser(run: Run) {
 		}
 	}
 
-	// Keep down, up and the typing after them in order.
+	// Keep down, up and the typing after them in order. A command may still need something, which `ready` gives it.
 	const queue = useRef(Promise.resolve());
 	const waiting = useRef<{ command: Command }>(undefined);
 	const scrolls = useRef(new Set<Promise<void>>());
-	function act(command: Command, done?: (reply: Reply) => void, failed?: () => void) {
+	function act(command: Command, done?: (reply: Reply) => void, failed?: () => void, ready?: Promise<unknown>) {
 		// Coalesce consecutive moves, and consecutive scrolls at one place, behind a slow round trip, never across a
 		// click or key.
 		const moving = command.action === "mouse" && command.event === "move";
@@ -95,11 +95,13 @@ export function useBrowser(run: Run) {
 			waiting.current!.command = { ...command, dx: last.dx + command.dx, dy: last.dy + command.dy };
 			return;
 		}
+		ready?.catch(() => {}); // reported at its turn, below
 		const entry = { command };
 		waiting.current = moving || command.action === "scroll" ? entry : undefined;
 		async function send() {
 			if (waiting.current === entry) waiting.current = undefined;
 			try {
+				await ready;
 				const reply = await run(entry.command);
 				done?.(reply);
 			} catch (reason) {

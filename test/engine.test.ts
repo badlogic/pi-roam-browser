@@ -202,6 +202,100 @@ test("a person's copy and cut answer what the page copied, and only that", async
 	assert.equal(await press("Command+c"), "framed");
 });
 
+test("a paste is one step for the page and its undo, and the page may take it itself", async (t) => {
+	const { url, run, human, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	const show = (html: string, script = "") =>
+		evaluate(`document.body.innerHTML = ${JSON.stringify(html)}; heard = [];
+			target = document.querySelector("#here"); target.focus(); ${script}; undefined`);
+	const paste = (text: string) => human({ action: "paste", text });
+	const undo = () => human({ action: "key", key: "Command+z" });
+	const value = () => evaluate("target.value ?? target.innerHTML");
+	await evaluate(`for (const type of ["paste", "beforeinput", "input"])
+		addEventListener(type, (e) => heard.push(e.inputType ?? e.clipboardData.getData("text/plain")))`);
+	const text = "é 👩‍💻 <b>&amp;\r\n  two  \n\nend";
+	const kept = text.replace("\r", "");
+
+	await show("<textarea id=here>old</textarea>", "target.select()");
+	await paste(text);
+	await human({ action: "type", text: "!" });
+	assert.equal(await value(), `${kept}!`);
+	assert.deepEqual(await evaluate("heard.slice(0, 3)"), [text, "insertFromPaste", "insertFromPaste"]);
+	await undo();
+	await undo();
+	assert.equal(await value(), "old");
+
+	await show('<form onsubmit="heard.push(0); return false"><input id=here></form>');
+	await paste("one\ntwo\n");
+	assert.equal(await value(), "one two");
+	assert.equal(await evaluate("heard.length"), 3, "nothing submitted");
+	await show("<textarea id=here>|</textarea>", "target.setSelectionRange(0, 0)");
+	await paste("a line\n");
+	await human({ action: "type", text: "next" });
+	assert.equal(await value(), "a line\nnext|");
+	await show("<textarea id=here maxlength=5>ab</textarea>", "target.setSelectionRange(2, 2)");
+	await paste("cdefgh");
+	assert.equal(await value(), "abcde");
+	await show("<textarea id=here readonly>ab</textarea>");
+	await paste("c");
+	assert.equal(await value(), "ab");
+
+	await show("<div id=here contenteditable><p>old</p></div>", "getSelection().selectAllChildren(target)");
+	await paste("a <b>\n  c\n\nd");
+	assert.equal(await evaluate("target.innerText.replaceAll('\\u00a0', ' ').replace(/\\n+/g, '\\n')"), "a <b>\n  c\nd");
+	assert.equal(await evaluate("heard.length"), 3);
+	await undo();
+	assert.equal(await value(), "<p>old</p>");
+
+	await show("<ul><li><div id=here contenteditable></div></li></ul>");
+	await paste("a\nb");
+	assert.equal(await value(), "<div>a</div><div>b</div>", "no block from outside the field");
+
+	for (const type of ["paste", "beforeinput"]) {
+		await show("<textarea id=here></textarea>", `target.addEventListener("${type}", (e) => e.preventDefault())`);
+		await paste("cancelled");
+		assert.equal(await value(), "", type);
+	}
+	// A code spread over boxes: the page moves the focus and the text itself.
+	await show(
+		"<input id=here maxlength=1><input maxlength=1>",
+		`target.addEventListener("paste", (e) => {
+		e.preventDefault();
+		[...e.clipboardData.getData("text")].forEach((c, i) => { document.querySelectorAll("input")[i].value = c; });
+	})`,
+	);
+	await paste("42");
+	assert.equal(await evaluate("[...document.querySelectorAll('input')].map((i) => i.value).join()"), "4,2");
+
+	await show('<iframe id=here srcdoc="<textarea></textarea>"></iframe>');
+	await evaluate("new Promise((done) => { target.onload = done; })");
+	await evaluate("target.contentDocument.querySelector('textarea').focus()");
+	await paste(text);
+	assert.equal(await evaluate("target.contentDocument.querySelector('textarea').value"), kept);
+
+	await show("<textarea id=here></textarea>");
+	const long = "Zeile mit Text äöü 😀 und mehr davon.\n".repeat(2600);
+	const started = performance.now();
+	await paste(long);
+	t.diagnostic(`${long.length} characters: ${Math.round(performance.now() - started)} ms`);
+	assert.equal(await evaluate("target.value.length"), long.length);
+	assert.equal(await evaluate("heard.length"), 3, "one insertion");
+	await undo();
+	assert.equal(await value(), "");
+});
+
+test("a pasted picture is a file in the page's paste event", async (t) => {
+	const { url, run, human, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	await evaluate(`addEventListener("paste", (e) => { pasted = e.clipboardData.files; }); undefined`);
+	const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 255]);
+	await human({ action: "paste", picture: { type: "image/png", bytes } });
+	assert.deepEqual(
+		await evaluate("pasted[0].bytes().then((bytes) => [pasted.length, pasted[0].name, pasted[0].type, ...bytes])"),
+		[1, "image.png", "image/png", ...bytes],
+	);
+});
+
 test("project authentication persists, tabs are conversation-scoped and other profiles stay isolated", async (t) => {
 	const { url, engine, state, run, evaluate } = await fixture(t);
 	await run({ action: "new", url });

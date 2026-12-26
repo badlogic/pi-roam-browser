@@ -5,6 +5,7 @@ import { pipeline } from "node:stream/promises";
 import type { Page, Request } from "playwright";
 import { copiedBy } from "./copied.ts";
 import { copies, systemKey } from "./keys.ts";
+import { pasteInto } from "./pasted.ts";
 import type { Command, Panel, Point, Region, Reply, Scope } from "./protocol.ts";
 
 // Track requests from their start, not just their response: a request made during
@@ -176,6 +177,9 @@ export async function pageAction(
 			break;
 		case "type":
 			await page.keyboard.type(command.text);
+			break;
+		case "paste":
+			await pasteInto(page, command.text, command.picture);
 			break;
 		case "key": {
 			const press = () => pressKey(page, systemKey(command.key, process.platform), agent);

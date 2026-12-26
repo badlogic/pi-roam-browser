@@ -12,6 +12,7 @@ type ScreenProps = {
 	/** Whether the mouse hovers on the page: not while Pi acts there, whose own hovering it would undo. */
 	hover: boolean;
 	action: (command: Command) => void;
+	pastePicture: (file: File) => void;
 	children: ReactNode;
 };
 
@@ -28,7 +29,7 @@ export function bounds(region: Region, viewport: Viewport) {
 	};
 }
 
-export function Screen({ frame, viewport, pendingSize, mode, hover, action, children }: ScreenProps) {
+export function Screen({ frame, viewport, pendingSize, mode, hover, action, pastePicture, children }: ScreenProps) {
 	const stage = useRef<HTMLDivElement>(null);
 	const surface = useRef<HTMLDivElement>(null);
 	const field = useRef<HTMLTextAreaElement>(null);
@@ -138,10 +139,12 @@ export function Screen({ frame, viewport, pendingSize, mode, hover, action, chil
 						}
 					}}
 					onPaste={(e) => {
-						if (!mode) {
-							e.preventDefault();
-							action({ action: "type", text: e.clipboardData.getData("text/plain") });
-						}
+						if (mode) return;
+						e.preventDefault();
+						const text = e.clipboardData.getData("text/plain");
+						const picture = [...e.clipboardData.files].find(({ type }) => /^image\/(png|jpeg)$/.test(type));
+						if (text) action({ action: "paste", text });
+						else if (picture) pastePicture(picture);
 					}}
 				>
 					<textarea

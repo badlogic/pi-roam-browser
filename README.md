@@ -48,6 +48,7 @@ Drag the divider to change the page's actual viewport. Click the dimensions for 
 - **One page, one size.** Everyone watching a conversation's tab sees the same page. With **Fit pane**, it takes the size of the pane opened or resized last.
 - **No phone keyboard on the page.** The page is a picture, so tapping one of its text fields doesn't open the keyboard. The address bar works. Ask Pi to fill in the field, or use a hardware keyboard.
 - **Copying takes the keyboard, and copies text only.** What you copy or cut with Cmd or Ctrl+C and X goes to your own clipboard, without pictures or formatting. A page's own **Copy** button doesn't reach it. Your browser may refuse, for example where Pi Roam isn't on HTTPS; the pane then says so.
+- **Pasting takes text or one picture.** Up to 300,000 characters, or a PNG or JPEG for pages that accept pasted pictures; one over 1 MB goes in as a JPEG. The page gets a normal paste event, but one made by a script (`isTrusted` is false).
 - **Pictures only.** No sound, at most 30 frames a second, and text is slightly soft while the page moves.
 - **Restarts close tabs.** So do plugin updates and 30 minutes without interaction. Sign-ins and site data stay.
 

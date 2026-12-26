@@ -159,6 +159,22 @@ it("a copy or cut key writes what the page copied into the person's clipboard, o
 	assert.equal(own.clipboard, "first");
 });
 
+it("a paste is one command, in order with the typing after it, and says so where the text is too long", async () => {
+	const { commands } = await render();
+	const field = page.screen.getByLabelText("Type into the page");
+	const paste = (text: string) => fireEvent.paste(field, { clipboardData: { getData: () => text, files: [] } });
+	const longest = "é\n".repeat(150_000);
+	paste("");
+	paste(longest);
+	fireEvent.keyDown(field, { key: "x" });
+	paste(`${longest}.`);
+	const alert = await page.screen.findByRole("alert");
+	assert.match(alert.textContent!, /Nothing was pasted: the text has 300,001 characters, and at most 300,000 fit/);
+	await waitFor(() => assert.equal(commands.length, 2));
+	assert.equal(commands[0].action === "paste" && commands[0].text === longest, true);
+	assert.deepEqual(commands[1], { action: "type", text: "x" });
+});
+
 it("types what Option, dead keys, an input method and the emoji picker give, once each, on a Mac", async (t) => {
 	t.mock.getter(navigator, "platform", () => "MacIntel");
 	const { commands, surface, select } = await render();

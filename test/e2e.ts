@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { text } from "node:stream/consumers";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context, SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
 import { CodingApp, Project } from "@earendil-works/pi-roam/v1/coding";
@@ -206,18 +207,23 @@ it("opens an agent-controlled browser beside chat, shares it, pauses Pi and stag
 
 it("types @, €, { and é of a German keyboard into the page, on a Mac and with AltGr", async (t) => {
 	let value = "";
-	const site = createServer((request, response) => {
-		const { searchParams, pathname } = new URL(request.url!, "http://site");
-		if (pathname === "/report") {
-			value = searchParams.get("value")!;
+	const site = createServer(async (request, response) => {
+		if (request.url === "/report") {
+			value = await text(request);
 			response.end();
 			return;
 		}
 		response.setHeader("Content-Type", "text/html");
-		response.end(`<!doctype html><title>Fixture</title><textarea id="text" style="position:fixed;inset:0"></textarea>
+		response.end(`<!doctype html><meta charset="utf-8"><title>Fixture</title><textarea id="text" style="position:fixed;inset:0"></textarea>
 <script>
 let last = Promise.resolve();
-text.oninput = () => { const { value } = text; last = last.then(() => fetch("/report?value=" + encodeURIComponent(value))); };
+text.oninput = () => { const { value } = text; last = last.then(() => fetch("/report", { method: "POST", body: value })); };
+text.onpaste = async ({ clipboardData: { files: [file] } }) => {
+	if (!file) return;
+	const { width, height } = await createImageBitmap(file);
+	text.value = file.type + " " + width + " × " + height + text.value;
+	text.oninput();
+};
 </script>`);
 	});
 	site.listen(0, "127.0.0.1");
@@ -239,7 +245,8 @@ text.oninput = () => { const { value } = text; last = last.then(() => fetch("/re
 		};
 		const typed = async (page: Page, expected: string) => {
 			for (let tries = 0; value !== expected; tries++) {
-				assert.ok(tries < 100, `${JSON.stringify(value)}, not ${JSON.stringify(expected)}`);
+				const [is, not] = [value, expected].map((text) => `${text.length}: ${JSON.stringify(text.slice(-60))}`);
+				assert.ok(tries < 100, `${is}, not ${not}`);
 				await page.waitForTimeout(50);
 			}
 		};
@@ -291,10 +298,36 @@ text.oninput = () => { const { value } = text; last = last.then(() => fetch("/re
 			await page.keyboard.press("Control+v"); // this Chromium pastes with Ctrl, whatever it says it runs on
 			expected += expected;
 			await typed(page, expected);
+			// A long paste is one step, also for what is typed at once after it and for the undo.
+			const long = "Zeile mit Text äöü 😀 und mehr davon.\n".repeat(2600);
+			await page.evaluate((text) => navigator.clipboard.writeText(text), long);
+			const started = performance.now();
+			await page.keyboard.press("Control+v");
+			await page.keyboard.press("!");
+			await typed(page, `${expected}${long}!`);
+			t.diagnostic(`${long.length} characters: ${Math.round(performance.now() - started)} ms`);
+			await page.keyboard.press(`${shortcut}+z`);
+			await page.keyboard.press(`${shortcut}+z`);
+			await typed(page, expected);
 			await page.keyboard.press(`${shortcut}+a`);
 			await page.keyboard.press(`${shortcut}+x`);
 			await typed(page, "");
 			while ((await own()) !== expected) await page.waitForTimeout(20);
+			// A picture over the limit arrives as a JPEG, before what is typed after it.
+			await page.evaluate(async () => {
+				const canvas = new OffscreenCanvas(1000, 700);
+				const context = canvas.getContext("2d")!;
+				const noise = context.createImageData(1000, 700);
+				for (let i = 0; i < noise.data.length; i++) noise.data[i] = i % 4 === 3 ? 255 : Math.random() * 255;
+				context.putImageData(noise, 0, 0);
+				await navigator.clipboard.write([new ClipboardItem({ "image/png": await canvas.convertToBlob() })]);
+			});
+			await page.keyboard.press("Control+v");
+			await page.keyboard.press("!");
+			await typed(page, "image/jpeg 1000 × 700!");
+			await page.keyboard.press(`${shortcut}+a`);
+			await page.keyboard.press("Backspace");
+			await typed(page, "");
 			expected = "";
 			assert.equal(await page.getByRole("alert").count(), 0);
 		}

@@ -10,10 +10,10 @@ import {
 	UploadFileIcon,
 } from "@earendil-works/pi-roam/v1/web";
 import { useRef, useState } from "react";
-import { writeCopied } from "./clipboard.ts";
+import { readPicture, writeCopied } from "./clipboard.ts";
 import { copies } from "./keys.ts";
 import styles from "./pane.module.css";
-import type { Annotation, BrowserState, Command, Panel, Reply } from "./protocol.ts";
+import { type Annotation, type BrowserState, type Command, type Panel, pasteLimit, type Reply } from "./protocol.ts";
 import { bounds, Screen } from "./screen.tsx";
 import { type Run, useBrowser } from "./use-browser.ts";
 
@@ -246,6 +246,11 @@ export function BrowserPane({ run, send }: BrowserProps) {
 	}
 	function interact(command: Command) {
 		if (command.action === "annotate" && (draft || sending)) return;
+		if (command.action === "paste" && command.text && command.text.length > pasteLimit) {
+			const [length, limit] = [command.text.length, pasteLimit].map((n) => n.toLocaleString("en"));
+			setError(`Nothing was pasted: the text has ${length} characters, and at most ${limit} fit in one paste.`);
+			return;
+		}
 		if (command.action === "key" && copies(command.key)) {
 			const copied = Promise.withResolvers<string | undefined>();
 			writeCopied(copied.promise).catch((reason: Error) => setError(reason.message));
@@ -261,6 +266,13 @@ export function BrowserPane({ run, send }: BrowserProps) {
 			if (reply.annotation && state)
 				setDraft({ id: ++serial.current, tab: state.active, annotation: reply.annotation });
 		});
+	}
+	function pastePicture(file: File) {
+		const command: Extract<Command, { action: "paste" }> = { action: "paste" };
+		const ready = readPicture(file).then((picture) => {
+			command.picture = picture;
+		});
+		act(command, undefined, undefined, ready); // now, so that what is typed next comes after it
 	}
 	async function submit() {
 		setSending(true);
@@ -352,6 +364,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 							pendingSize={state.fitPane && !showNotes ? pendingSize : undefined}
 							mode={showNotes ? "annotate" : tool === "elements" ? "inspect" : undefined}
 							action={interact}
+							pastePicture={pastePicture}
 						>
 							{showNotes &&
 								pins.map((note, i) => (

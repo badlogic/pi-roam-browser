@@ -1,4 +1,4 @@
-import { int, lit, num, obj, oneOf, opt, type Static, str, union } from "@earendil-works/pi-roam/v1";
+import { bytes, int, lit, num, obj, oneOf, opt, type Static, str, union } from "@earendil-works/pi-roam/v1";
 
 export type Scope = { project: string; conversation: string; folder: string; agent: boolean };
 /** A caller's scope, and what it may do beyond using the pages. */
@@ -28,6 +28,12 @@ const url = str({ min: 1, max: 65536 });
 const tab = { tab: str({ min: 1, max: 128 }) };
 const file = { selector, path: str({ max: 4096 }) };
 const size = int({ min: 100, max: 4096 });
+// A page's link to its server carries at most 1 MiB at once and closes above it. A character takes up to 3 bytes.
+export const pasteLimit = 300_000;
+export const pictureLimit = 1_000_000;
+const picture = obj({ type: oneOf("image/png", "image/jpeg"), bytes: bytes({ max: pictureLimit }) });
+export type Picture = Static<typeof picture>;
+
 export const parameters = {
 	new: { url: opt(url) },
 	navigate: { url },
@@ -72,6 +78,7 @@ export const Command = union([
 	obj({ action: lit("click"), ...parameters.click }),
 	obj({ action: lit("fill"), ...parameters.fill }),
 	obj({ action: lit("type"), ...parameters.type }),
+	obj({ action: lit("paste"), text: opt(str({ max: pasteLimit })), picture: opt(picture) }),
 	obj({ action: lit("key"), ...parameters.key }),
 	obj({ action: lit("mouse"), ...parameters.mouse }),
 	obj({ action: lit("scroll"), ...parameters.scroll }),
