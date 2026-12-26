@@ -14,13 +14,14 @@ import { readPicture, writeCopied } from "./clipboard.ts";
 import { copies } from "./keys.ts";
 import styles from "./pane.module.css";
 import { type Annotation, type BrowserState, type Command, type Panel, pasteLimit, type Reply } from "./protocol.ts";
-import { bounds, Screen } from "./screen.tsx";
+import { bounds, type InTab, Screen } from "./screen.tsx";
 import { type Run, useBrowser } from "./use-browser.ts";
 
 type BrowserProps = { run: Run; send: (annotations: Annotation[], message: string) => Promise<void> };
 type Note = { id: number; tab: string; annotation: Annotation };
 type Tool = "annotate" | "files" | "elements" | Panel;
 type Action = (command: Command) => Promise<Reply | undefined>;
+const copyMs = 2000;
 
 function target(value: string) {
 	if (/^(https?:\/\/|about:blank$)/i.test(value)) return value;
@@ -60,8 +61,10 @@ function Navigation({ state, act }: { state: BrowserState; act: Action }) {
 				className={styles.bar}
 				onSubmit={async (e) => {
 					e.preventDefault();
-					const url = draft?.trim();
-					if (url && (await act({ action: tab ? "navigate" : "new", url: target(url) }))) setDraft(undefined);
+					if (!draft?.trim()) return;
+					const url = target(draft.trim());
+					if (await act(tab ? { action: "navigate", tab: tab.id, url } : { action: "new", url }))
+						setDraft(undefined);
 				}}
 			>
 				<button
@@ -69,7 +72,7 @@ function Navigation({ state, act }: { state: BrowserState; act: Action }) {
 					disabled={!tab}
 					title="Back"
 					aria-label="Back"
-					onClick={() => act({ action: "back" })}
+					onClick={() => act({ action: "back", tab: state.active })}
 				>
 					<ChevronLeftIcon />
 				</button>
@@ -78,7 +81,7 @@ function Navigation({ state, act }: { state: BrowserState; act: Action }) {
 					disabled={!tab}
 					title="Forward"
 					aria-label="Forward"
-					onClick={() => act({ action: "forward" })}
+					onClick={() => act({ action: "forward", tab: state.active })}
 				>
 					<ChevronRightIcon />
 				</button>
@@ -87,7 +90,7 @@ function Navigation({ state, act }: { state: BrowserState; act: Action }) {
 					disabled={!tab}
 					title="Reload"
 					aria-label="Reload"
-					onClick={() => act({ action: "reload" })}
+					onClick={() => act({ action: "reload", tab: state.active })}
 				>
 					<RefreshIcon size={17} />
 				</button>
@@ -243,21 +246,27 @@ export function BrowserPane({ run, send }: BrowserProps) {
 				setOutput({ tab: active, tool: next, text: Array.isArray(reply.result) ? reply.result.join("\n") : "" });
 		}
 	}
-	async function interact(command: Command) {
+	async function interact(command: InTab) {
 		if (command.action === "annotate" && (draft || sending)) return;
 		if (command.action === "key" && copies(command.key)) return copy(command);
-		const reply = await act(command);
+		const reply = await act({ ...command, tab: active });
 		if (reply && command.action === "inspect")
 			setOutput({ tab: active, tool: "elements", text: String(reply.result) });
-		if (reply?.annotation && state)
-			setDraft({ id: ++serial.current, tab: state.active, annotation: reply.annotation });
+		if (reply?.annotation) setDraft({ id: ++serial.current, tab: active, annotation: reply.annotation });
 	}
-	// The page a copy or paste is for: Pi or someone else may open another while it is on its way.
-	const at = state && { tab: state.active, revision: state.revision };
 	/** The copy whose text is not in the person's clipboard yet. */
 	const copying = useRef<Promise<Reply | undefined>>(undefined);
 	async function copy(command: Extract<Command, { action: "key" }>) {
-		const reply = act({ ...command, at });
+		const { promise: reply, resolve } = Promise.withResolvers<Reply | undefined>();
+		// An answer that comes much later must not replace what the person has copied since, nor hold up a paste.
+		const late = setTimeout(() => {
+			setError("Nothing was copied, because the page isn't answering.");
+			resolve(undefined);
+		}, copyMs);
+		void act({ ...command, tab: active, revision: state?.revision }).then((reply) => {
+			clearTimeout(late);
+			resolve(reply);
+		});
 		copying.current = reply;
 		try {
 			await writeCopied(reply.then((reply) => reply?.copied));
@@ -269,7 +278,11 @@ export function BrowserPane({ run, send }: BrowserProps) {
 	function paste(text: string, file?: File) {
 		const copied = copying.current;
 		if (!text && !file && !copied) return;
-		const command: Extract<Command, { action: "paste" }> = { action: "paste", at };
+		const command: Extract<Command, { action: "paste" }> = {
+			action: "paste",
+			tab: active,
+			revision: state?.revision,
+		};
 		async function load() {
 			const reply = await copied;
 			if (copied && !reply) throw new Error("Nothing was pasted, because the copy just before it failed.");

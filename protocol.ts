@@ -59,8 +59,10 @@ export const parameters = {
 	download: file,
 } as const;
 
-/** The tab and frame a person sees as they press a key: what they copy or paste is for no page that came after. */
-const seen = obj({ tab: str({ max: 128 }), revision: int() });
+/** The tab a person sees, which may no longer be the active one once their command arrives. */
+const inTab = { tab: opt(tab.tab) };
+/** The picture they see: what they copy or paste is for no page that came after. */
+const seen = { ...inTab, revision: opt(int()) };
 
 export const Command = union([
 	// With `viewer` (one mounted pane) the answer waits for that pane's next frame, each frame answering one request.
@@ -71,23 +73,24 @@ export const Command = union([
 		viewer: opt(str({ min: 1, max: 64 })),
 	}),
 	obj({ action: oneOf("install", "pause", "resume", "fit") }),
-	obj({ action: lit("annotate"), ...position, width: opt(num()), height: opt(num()) }),
-	obj({ action: oneOf("back", "forward", "reload", "tabs", "screenshot", "read") }),
+	obj({ action: lit("annotate"), ...inTab, ...position, width: opt(num()), height: opt(num()) }),
+	obj({ action: oneOf("back", "forward", "reload"), ...inTab }),
+	obj({ action: oneOf("tabs", "screenshot", "read") }),
 	obj({ action: lit("new"), ...parameters.new }),
-	obj({ action: lit("navigate"), ...parameters.navigate }),
+	obj({ action: lit("navigate"), ...inTab, ...parameters.navigate }),
 	obj({ action: lit("switch"), ...parameters.switch }),
 	obj({ action: lit("close"), ...parameters.close }),
 	obj({ action: lit("resize"), ...parameters.resize }),
 	obj({ action: lit("click"), ...parameters.click }),
 	obj({ action: lit("fill"), ...parameters.fill }),
-	obj({ action: lit("type"), ...parameters.type }),
-	obj({ action: lit("paste"), text: opt(str({ max: pasteLimit })), picture: opt(picture), at: opt(seen) }),
-	obj({ action: lit("key"), ...parameters.key, at: opt(seen) }),
-	obj({ action: lit("mouse"), ...parameters.mouse }),
-	obj({ action: lit("scroll"), ...parameters.scroll }),
+	obj({ action: lit("type"), ...inTab, ...parameters.type }),
+	obj({ action: lit("paste"), ...seen, text: opt(str({ max: pasteLimit })), picture: opt(picture) }),
+	obj({ action: lit("key"), ...seen, ...parameters.key }),
+	obj({ action: lit("mouse"), ...inTab, ...parameters.mouse }),
+	obj({ action: lit("scroll"), ...inTab, ...parameters.scroll }),
 	obj({ action: lit("evaluate"), ...parameters.evaluate }),
 	obj({ action: lit("diagnostics"), ...parameters.diagnostics }),
-	obj({ action: lit("inspect"), ...parameters.inspect }),
+	obj({ action: lit("inspect"), ...inTab, ...parameters.inspect }),
 	obj({ action: lit("upload"), ...parameters.upload }),
 	obj({ action: lit("download"), ...parameters.download }),
 ]);

@@ -31,7 +31,10 @@ function listen() {
 	const { signal } = listening;
 	let copied = "";
 	// The text goes to the person alone: Chromium's own clipboard is shared by all conversations of the project.
+	const taken = new WeakSet<Event>();
 	const take = (event: Event) => {
+		if (taken.has(event)) return;
+		taken.add(event);
 		const { type, defaultPrevented, clipboardData } = event as ClipboardEvent;
 		const [target] = event.composedPath() as HTMLInputElement[];
 		const cut = type === "cut" && !defaultPrevented;
@@ -51,22 +54,34 @@ function listen() {
 		document.execCommand("delete");
 		removeEventListener("input", describe, true);
 	};
-	// The last listener of each element on the way: it takes what the page made of the event, wherever that stops.
-	const follow = (event: Event) => {
-		const last = (event: Event) => {
-			if (event.cancelBubble || event.currentTarget === window) take(event);
-		};
-		for (const target of event.composedPath()) target.addEventListener(event.type, last, { signal });
-		event.stopImmediatePropagation = () => {
-			Event.prototype.stopImmediatePropagation.call(event);
-			queueMicrotask(() => take(event)); // no listener comes after this one
-		};
+	// The last listener of each element on the way, down and up: it takes what the page made of the event where that stops.
+	const last = (event: Event) => {
+		if (event.cancelBubble || (event.currentTarget === window && event.eventPhase === Event.BUBBLING_PHASE))
+			take(event);
 	};
+	const followed = new WeakSet<EventTarget>();
+	const follow = (event: Event) => {
+		if (event.cancelBubble) take(event);
+		for (const target of event.composedPath()) {
+			followed.add(target);
+			for (const capture of [true, false]) target.addEventListener(event.type, last, { capture, signal });
+		}
+	};
+	// That one doesn't come where the event stops at once, or inside a closed shadow root.
+	const { stopPropagation, stopImmediatePropagation } = Event.prototype;
+	const stops = { stopPropagation, stopImmediatePropagation };
+	for (const name of ["stopPropagation", "stopImmediatePropagation"] as const)
+		Event.prototype[name] = function () {
+			stops[name].call(this);
+			const unheard = name === "stopImmediatePropagation" || !followed.has(this.currentTarget!);
+			if (unheard && (this.type === "copy" || this.type === "cut")) queueMicrotask(() => take(this));
+		};
 	addEventListener("copy", follow, { capture: true, signal });
 	addEventListener("cut", follow, { capture: true, signal });
 	return {
 		stop() {
 			listening.abort();
+			Object.assign(Event.prototype, stops);
 			return copied;
 		},
 	};

@@ -402,8 +402,12 @@ class Project {
 			else group.active = tab;
 			return { result: await this.state(group) };
 		}
-		const tab = group.active;
-		if (!tab) throw new Error("Open a new browser tab first");
+		const named = "tab" in command ? command.tab : undefined;
+		const tab = named ? group.tabs.find((tab) => tab.id === named) : group.active;
+		if (!tab) {
+			if (command.action === "mouse" && command.event === "up") return {}; // what it was pressed on is gone
+			throw new Error(named ? "This tab is closed" : "Open a new browser tab first");
+		}
 		if (command.action === "diagnostics") return { result: tab.logs.read(command.panel) };
 		if (command.action === "fit") {
 			tab.fitPane = true;
@@ -414,18 +418,17 @@ class Project {
 			tab.fitPane = false;
 			return { result: tab.page.viewportSize() };
 		}
-		const at = "at" in command ? command.at : undefined;
+		const seen = "revision" in command ? command.revision : undefined;
 		const changed = "The page changed just before, so nothing was copied or pasted.";
 		function check(frames: Frame[]) {
-			if (!at) return;
-			const gone = frames.some((frame) => (tab!.loaded.get(frame) ?? -1) >= at.revision);
-			if (gone || group.active?.id !== at.tab) throw new Error(changed);
+			if (seen !== undefined && frames.some((frame) => (tab!.loaded.get(frame) ?? -1) >= seen))
+				throw new Error(changed);
 		}
 		try {
 			return await pageAction(tab, command, scope, check, signal);
 		} catch (error) {
 			// The page's own answer can come before the news of its successor.
-			if (at && String(error).includes("context was destroyed")) throw new Error(changed);
+			if (seen !== undefined && String(error).includes("context was destroyed")) throw new Error(changed);
 			throw error;
 		}
 	}

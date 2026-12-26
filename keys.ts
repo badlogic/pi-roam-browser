@@ -30,7 +30,7 @@ function types(press: KeyPress, apple: boolean) {
  */
 export function keyReader(apple: boolean) {
 	let dead = false;
-	return (press: KeyPress): Command | undefined => {
+	return (press: KeyPress): Extract<Command, { action: "type" | "key" }> | undefined => {
 		const { key, metaKey, ctrlKey, altKey, shiftKey } = press;
 		// 229: an input method took the key. Safari says so of the Enter that ends a composition, after its end.
 		if (press.isComposing || press.keyCode === 229 || modifiers.has(key)) return;

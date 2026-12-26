@@ -1,8 +1,11 @@
-import { type PointerEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type PointerEvent, type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { keyReader } from "./keys.ts";
 import styles from "./pane.module.css";
 import type { Command, Point, Region, Viewport } from "./protocol.ts";
 import { pagePoint, useTouch } from "./touch.ts";
+
+/** What a person does in the tab they see. */
+export type InTab = Extract<Command, { action: "mouse" | "scroll" | "key" | "type" | "annotate" | "inspect" }>;
 
 type ScreenProps = {
 	frame: Uint8Array<ArrayBuffer>;
@@ -11,7 +14,7 @@ type ScreenProps = {
 	mode: "annotate" | "inspect" | undefined;
 	/** Whether the mouse hovers on the page: not while Pi acts there, whose own hovering it would undo. */
 	hover: boolean;
-	action: (command: Command) => void;
+	action: (command: InTab) => void;
 	paste: (text: string, picture?: File) => void;
 	children: ReactNode;
 };
@@ -57,6 +60,7 @@ export function Screen({ frame, viewport, pendingSize, mode, hover, action, past
 		};
 	}, [pendingSize]);
 	const start = useRef<Point | null>(null);
+	const held = useRef<"left" | "middle" | "right">("left");
 	const [selection, setSelection] = useState<Region>();
 	function press(
 		phase: "down" | "move" | "up" | "cancel",
@@ -67,6 +71,7 @@ export function Screen({ frame, viewport, pendingSize, mode, hover, action, past
 		const at = pagePoint(client, surface.current!, viewport);
 		if (phase === "down") {
 			start.current = at;
+			held.current = button;
 			// Input methods open their window at the field: about where the text goes.
 			const { left, top } = bounds({ ...at, width: 0, height: 0 }, viewport);
 			Object.assign(field.current!.style, { left, top });
@@ -93,6 +98,11 @@ export function Screen({ frame, viewport, pendingSize, mode, hover, action, past
 		field.current!.value = "";
 		if (text) action({ action: "type", text });
 	}
+	// Another tab may come up while a button is held: the one it was pressed in still gets its release.
+	const release = useEffectEvent(() => {
+		if (start.current && !mode) action({ action: "mouse", event: "up", ...start.current, button: held.current });
+	});
+	useEffect(() => () => release(), []);
 	const { view, handlers } = useTouch({ stage, surface, viewport, picking: mode !== undefined, press, action });
 	function pointer(event: PointerEvent<HTMLDivElement>, phase: "down" | "move" | "up" | "cancel") {
 		if (event.pointerType === "touch") return; // the stage's handlers take fingers

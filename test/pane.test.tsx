@@ -31,13 +31,18 @@ async function render() {
 	const commands: Command[] = [];
 	const batches: { notes: Annotation[]; message: string }[] = [];
 	const state = { ...initial };
-	const copied: { text?: string; fails?: boolean } = {};
-	/** While set, what is typed gets no answer, as from a page that hangs. */
+	const copied: { text?: string; fails?: boolean; hangs?: boolean } = {};
+	/** While set, what is typed in the first tab gets no answer, as from a page that hangs. */
 	const hanging: { until?: Promise<void> } = {};
 	async function run(command: Command): Promise<Reply> {
 		if (command.action === "state")
 			return { state: { ...state, frame: command.since === state.revision ? undefined : state.frame } };
-		commands.push(command);
+		// What is done in a tab names it. Told below only where that is not the first one.
+		const { tab = "none", ...rest } = command as { tab?: string };
+		const inTab = /^(mouse|scroll|key|type|paste|annotate|inspect|back|forward|reload|navigate)$/.test(
+			command.action,
+		);
+		commands.push((!inTab ? command : tab === "1" ? rest : { ...rest, tab }) as Command);
 		switch (command.action) {
 			case "pause":
 				state.control = "paused";
@@ -50,9 +55,10 @@ async function render() {
 				state.viewport = { width: command.width, height: command.height };
 				break;
 			case "type":
-				await hanging.until;
+				if (tab === "1") await hanging.until;
 				break;
 			case "key":
+				if (copied.hangs) await hanging.until;
 				if (copied.fails) throw new Error("The page isn't answering");
 				return { copied: copied.text };
 			case "diagnostics":
@@ -108,6 +114,7 @@ it("leaves Pi's hover alone while it acts; forwards scaled clicks, text, keys an
 	assert.deepEqual(commands, [
 		{ action: "mouse", event: "down", x: 80, y: 140, button: "left" },
 		{ action: "mouse", event: "up", x: 80, y: 140, button: "left" },
+		{ action: "mouse", event: "move", x: 130, y: 134, button: "left" },
 		{ action: "mouse", event: "move", x: 136, y: 138, button: "left" },
 		{ action: "type", text: "x" },
 		{ action: "key", key: "Enter" },
@@ -173,17 +180,20 @@ it("a paste right after a copy waits for the copied text, and is refused where t
 		fireEvent.paste(field, { clipboardData: { getData: () => own, files: [] } });
 		fireEvent.keyDown(field, { key: "x" });
 	};
-	const at = { tab: "1", revision: 7 };
-	const copy = { action: "key", key: "Control+c", at };
+	const copy = { action: "key", key: "Control+c", revision: 7 };
 	const typed = { action: "type", text: "x" };
 	copied.text = "just copied";
 	both("an earlier secret");
 	await waitFor(() => assert.equal(commands.length, 3));
-	assert.deepEqual(commands.splice(0), [copy, { action: "paste", at, text: "just copied" }, typed]);
+	assert.deepEqual(commands.splice(0), [copy, { action: "paste", revision: 7, text: "just copied" }, typed]);
 	copied.text = undefined;
 	both("my own");
 	await waitFor(() => assert.equal(commands.length, 3));
-	assert.deepEqual(commands.splice(0), [copy, { action: "paste", at, text: "my own" }, typed], "nothing was copied");
+	assert.deepEqual(
+		commands.splice(0),
+		[copy, { action: "paste", revision: 7, text: "my own" }, typed],
+		"nothing was copied",
+	);
 	copied.fails = true;
 	both("an earlier secret");
 	await page.screen.findByText(/^Nothing was pasted, because the copy/);
@@ -215,6 +225,68 @@ it("a page that hangs doesn't hold up pausing Pi or leaving it, and gets nothing
 	]);
 });
 
+it("a switch to another tab goes at once, and what was done before still goes to the first", async () => {
+	const { commands, hanging, state, select, surface } = await render();
+	state.tabs = [...state.tabs, { id: "2", title: "Other", url: "https://example.com" }];
+	await page.screen.findByRole("button", { name: "Other" });
+	const hang = Promise.withResolvers<void>();
+	hanging.until = hang.promise;
+	const field = () => page.screen.getByLabelText("Type into the page");
+	const first = field();
+	for (const key of ["a", "b"]) fireEvent.keyDown(first, { key });
+	select(50, 90);
+	fireEvent.pointerDown(surface, { clientX: 50, clientY: 90, button: 2 });
+	await click("Other");
+	await waitFor(() => assert.equal(commands.length, 2));
+	Object.assign(state, { active: "2", revision: 8, frame: new Uint8Array([0xff]) });
+	await waitFor(() => assert.ok(field() !== first));
+	fireEvent.keyDown(field(), { key: "Enter" });
+	await waitFor(() => assert.equal(commands.length, 3));
+	await click("Example");
+	await waitFor(() => assert.equal(commands.length, 4));
+	assert.deepEqual(commands.splice(0), [
+		{ action: "type", text: "a" },
+		{ action: "switch", tab: "2" },
+		{ action: "key", key: "Enter", tab: "2" },
+		{ action: "switch", tab: "1" },
+	]);
+	hang.resolve();
+	await waitFor(() => assert.equal(commands.length, 5));
+	const at = { action: "mouse", x: 80, y: 140 };
+	assert.deepEqual(commands, [
+		{ action: "type", text: "b" },
+		{ ...at, event: "down", button: "left" },
+		{ ...at, event: "up", button: "left" },
+		{ ...at, event: "down", button: "right" },
+		{ ...at, event: "up", button: "right" },
+	]);
+});
+
+it("a copy that gets no answer is given up, and holds up no other tab", async () => {
+	const { commands, hanging, copied, state } = await render();
+	state.tabs = [...state.tabs, { id: "2", title: "Other", url: "https://example.com" }];
+	const hang = Promise.withResolvers<void>();
+	hanging.until = hang.promise;
+	Object.assign(copied, { hangs: true, text: "much too late" });
+	const field = () => page.screen.getByLabelText("Type into the page");
+	const first = field();
+	fireEvent.keyDown(first, { key: "c", ctrlKey: true });
+	Object.assign(state, { active: "2", revision: 8, frame: new Uint8Array([0xff]) });
+	await waitFor(() => assert.ok(field() !== first));
+	fireEvent.keyDown(field(), { key: "x" });
+	await waitFor(() => assert.equal(commands.length, 2));
+	const paste = (text: string) => fireEvent.paste(field(), { clipboardData: { getData: () => text, files: [] } });
+	paste("an earlier secret");
+	await waitFor(() => page.screen.getByText(/^Nothing was pasted, because the copy/), { timeout: 5000 });
+	paste("copied since");
+	await waitFor(() => assert.equal(commands.length, 3));
+	assert.deepEqual(commands.slice(1), [
+		{ action: "type", text: "x", tab: "2" },
+		{ action: "paste", revision: 8, text: "copied since", tab: "2" },
+	]);
+	hang.resolve();
+});
+
 it("leaving a page waits for what was typed before", async () => {
 	const { commands } = await render();
 	const field = page.screen.getByLabelText("Type into the page");
@@ -236,7 +308,7 @@ it("a paste names the picture on screen, not a newer one that has not arrived", 
 	await page.screen.findByText("You and Pi share this browser");
 	fireEvent.paste(field, { clipboardData: { getData: () => "text", files: [] } });
 	await waitFor(() => assert.equal(commands.length, 1));
-	assert.deepEqual(commands, [{ action: "paste", at: { tab: "1", revision: 7 }, text: "text" }]);
+	assert.deepEqual(commands, [{ action: "paste", revision: 7, text: "text" }]);
 });
 
 it("a paste is one command, in order with the typing after it, and says so where the text is too long", async () => {

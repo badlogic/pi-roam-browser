@@ -359,15 +359,15 @@ test("a copy or paste is only for the page in the picture the person saw", async
 	let field = "document.querySelector('#text')";
 	const both = async (at: Seen) => {
 		await evaluate(`${field}.value = "mine"; ${field}.focus(); ${field}.select()`);
-		const { copied } = await human({ action: "key", key: "Control+c", at });
-		await human({ action: "paste", text: "pasted", at });
+		const { copied } = await human({ action: "key", key: "Control+c", ...at });
+		await human({ action: "paste", text: "pasted", ...at });
 		return [copied, await evaluate(`${field}.value`)];
 	};
 	const refused = async (at: Seen) => {
 		await evaluate(`${field}.value = "kept"; ${field}.focus(); ${field}.select()`);
 		const changed = /page changed just before/;
-		await assert.rejects(human({ action: "paste", text: "pasted", at }), changed);
-		await assert.rejects(human({ action: "key", key: "Control+x", at }), changed);
+		await assert.rejects(human({ action: "paste", text: "pasted", ...at }), changed);
+		await assert.rejects(human({ action: "key", key: "Control+x", ...at }), changed);
 		assert.equal(await evaluate(`${field}.value`), "kept");
 	};
 	let at = await seen();
@@ -405,10 +405,27 @@ test("a copy or paste is only for the page in the picture the person saw", async
 	await refused(at);
 
 	field = "document.querySelector('#text')";
-	at = await seen();
+});
+
+test("what a person does goes to the tab they saw, also once another is active", async (t) => {
+	const { url, run, human, state, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	const { active: tab, revision } = await until(state, (s) => !!s.frame);
+	const field = "document.querySelector('#text')";
+	await evaluate(`buttons = []; addEventListener("mouseup", (e) => buttons.push(e.buttons)); ${field}.focus()`);
+	await human({ action: "mouse", event: "down", x: 300, y: 300, tab });
+	await evaluate(`${field}.focus()`);
 	await run({ action: "new", url });
-	await refused(at);
-	await refused({ ...at, revision: (await seen()).revision });
+	await evaluate(`${field}.focus()`);
+	await human({ action: "type", text: "typed ", tab });
+	await human({ action: "paste", text: "pasted", tab, revision });
+	await human({ action: "mouse", event: "up", x: 300, y: 300, tab });
+	assert.equal(await evaluate(`${field}.value`), "");
+	await human({ action: "switch", tab });
+	assert.deepEqual(await evaluate(`[${field}.value, buttons]`), ["typed pasted", [0]]);
+	await human({ action: "close", tab });
+	await assert.rejects(human({ action: "type", text: "lost", tab }), /This tab is closed/);
+	assert.deepEqual(await human({ action: "mouse", event: "up", x: 300, y: 300, tab }), {});
 });
 
 test("Pi's click that can't act in its turn does nothing later, when a person has typed", async (t) => {
@@ -457,30 +474,52 @@ test("a person's copy and cut stay out of the clipboard Pi and other conversatio
 	assert.equal(await pasted(), "shared", "Pi's own copy");
 
 	const set = "e.preventDefault(); e.clipboardData.setData('text/plain', 'private')";
-	const pages = {
-		"the page leaves it to Chromium": "",
-		"the page sets it": set,
-		"the page sets it and stops there": `e.stopPropagation(); ${set}`,
-		"the page sets it and stops at once": `e.stopImmediatePropagation(); ${set}`,
-		"the page adds a file": `${set}; e.clipboardData.items.add(new File(["private"], "a.txt", { type: "text/plain" }))`,
-	};
-	for (const [name, script] of Object.entries(pages)) {
+	const file = 'e.clipboardData.items.add(new File(["private"], "a.txt", { type: "text/plain" }))';
+	const down = true;
+	// Who listens, whether on the way down to the field, and what it does.
+	const pages: [string, string, boolean, string][] = [
+		["the page leaves it to Chromium", "field", !down, ""],
+		["the page sets it", "field", !down, set],
+		["the page adds a file", "field", !down, `${set}; ${file}`],
+		["the field stops it", "field", !down, `e.stopPropagation(); ${set}`],
+		["the field stops it at once", "field", !down, `e.stopImmediatePropagation(); ${set}`],
+		["an editor around it stops it first", "document.body", down, `e.stopPropagation(); ${set}`],
+		["an editor around it stops it at once", "document.body", down, `e.stopImmediatePropagation(); ${set}`],
+		["an editor around it stops it, and no more", "document.body", down, "e.stopPropagation()"],
+		["the window stops it first", "window", down, `e.stopPropagation(); ${set}`],
+		["the window stops it the old way", "window", down, `e.cancelBubble = true; ${set}`],
+		["the window stops it at once", "window", down, `e.stopImmediatePropagation(); ${set}`],
+		["a closed shadow root stops it", "root", !down, `e.stopPropagation(); ${set}`],
+	];
+	for (const [name, listener, capture, script] of pages) {
 		for (const key of ["Command+c", "Command+x"]) {
-			await evaluate(`document.body.innerHTML = '<input value=private>'; heard = [];
-				field = document.querySelector("input"); field.select();
+			await evaluate(`document.body.innerHTML = "<div></div>"; heard = [];
+				root = document.querySelector("div");
+				if (${listener === "root"}) root = root.attachShadow({ mode: "closed" });
+				root.innerHTML = "<input value=private>";
+				field = root.querySelector("input"); field.select();
 				field.oninput = (e) => heard.push(e.inputType);
-				for (const type of ["copy", "cut"]) field.addEventListener(type, (e) => { ${script} }); undefined`);
+				window.listening?.abort(); listening = new AbortController();
+				for (const type of ["copy", "cut"]) ${listener}.addEventListener(type, (e) => {
+					heard.push(type);
+					${script};
+				}, { capture: ${capture}, signal: listening.signal });
+				undefined`);
+			const type = key === "Command+c" ? "copy" : "cut";
 			assert.equal((await human({ action: "key", key })).copied, "private", name);
-			const cut = key === "Command+x" && script === "";
+			const cut = type === "cut" && !script.includes(set);
 			assert.equal(await evaluate("field.value"), cut ? "" : "private", name);
-			assert.deepEqual(await evaluate("heard"), cut ? ["deleteByCut"] : []);
+			assert.deepEqual(await evaluate("heard"), cut ? [type, "deleteByCut"] : [type], name);
 			if (cut) {
 				await human({ action: "key", key: "Command+z" });
 				assert.equal(await evaluate("field.value"), "private", "undone in one step");
 			}
+			await evaluate("listening.abort()");
 			assert.equal(await pasted(), "shared", `${name}, ${key}`);
 		}
 	}
+	const own = "/native code/.test(Event.prototype.stopPropagation + Event.prototype.stopImmediatePropagation)";
+	assert.equal(await evaluate(own), true, "the page has its own events back");
 });
 
 test("the other keys that copy and cut answer their text too", async (t) => {

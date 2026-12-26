@@ -26,7 +26,7 @@ The tests use disposable profiles, loopback sites and a scripted model. They do 
 - `copied.ts`, `pasted.ts` and `clipboard.ts`: between the page and the person's own clipboard.
 - `access.ts` and `server.ts`: caller authorization and the server-side entry point.
 - `engine.ts` and `browser-page.ts`: profile lifetime, tab isolation, pausing and Playwright actions.
-- `turns.ts`: one input at a time into a page.
+- `tab-line.ts`: a pane's input for each tab, in order. `turns.ts`: one input at a time into a page, whoever sends it.
 - `protocol.ts`, `contract.ts` and `worker.ts`: command schemas and agent tools.
 
 Keep pull requests focused. Describe the behavior someone can reproduce, cover it with a regression test when practical, and include the checks you ran. Use synthetic data for screenshots and remove local paths, private URLs and sign-in information. Changes to user-facing behavior belong in the README and the unreleased section of the changelog.

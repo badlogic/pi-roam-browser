@@ -62,7 +62,7 @@ type TouchOptions = {
 	/** Annotating or inspecting: one finger draws or picks, as the mouse does. */
 	picking: boolean;
 	press: Press;
-	action: (command: Command) => void;
+	action: (command: Extract<Command, { action: "scroll" }>) => void;
 };
 
 /**
