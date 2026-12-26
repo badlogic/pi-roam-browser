@@ -7,6 +7,37 @@ export type Run = (command: Command) => Promise<Reply>;
 // Requests for frames, and scrolls, under way at once: a round trip then delays each, but doesn't space them out.
 const lanes = 3;
 
+const input: ReadonlySet<Command["action"]> = new Set([
+	"mouse",
+	"scroll",
+	"key",
+	"type",
+	"paste",
+	"annotate",
+	"inspect",
+]);
+/** What leaves the page as it is, and so is the way out of one that hangs. */
+const leaving: ReadonlySet<Command["action"]> = new Set([
+	"new",
+	"navigate",
+	"switch",
+	"close",
+	"back",
+	"forward",
+	"reload",
+]);
+const leaveMs = 300;
+
+/** Input for one page, sent in order. `waiting` is a move or scroll not sent yet, which may still change. */
+type Line = {
+	last: Promise<unknown>;
+	waiting?: { command: Command };
+	scrolls: Set<Promise<void>>;
+	/** Whether the person left the page: nothing more goes to it. */
+	left: boolean;
+};
+const newLine = (): Line => ({ last: Promise.resolve(), scrolls: new Set(), left: false });
+
 export function useBrowser(run: Run) {
 	const pane = useRef<HTMLDivElement>(null);
 	const [viewer] = useState(() => uuidv7());
@@ -78,47 +109,72 @@ export function useBrowser(run: Run) {
 		}
 	}
 
-	// Keep down, up and the typing after them in order. A command may still need something, which `ready` gives it.
-	const queue = useRef(Promise.resolve());
-	const waiting = useRef<{ command: Command }>(undefined);
-	const scrolls = useRef(new Set<Promise<void>>());
-	/** Answers the reply, or nothing where the command failed, which the pane then says, or was merged into another. */
+	const line = useRef(newLine());
+	async function send(command: Command): Promise<Reply | undefined> {
+		try {
+			return await run(command);
+		} catch (reason) {
+			setError(reason instanceof Error ? reason.message : String(reason));
+		}
+	}
+	/**
+	 * Answers the reply, or nothing where the command failed, which the pane then says, or was not sent. `ready` gives the
+	 * command what it still needs.
+	 */
 	function act(command: Command, ready?: Promise<unknown>): Promise<Reply | undefined> {
+		if (leaving.has(command.action)) return leave(command);
+		// The others are no input, and work where the page hangs.
+		return input.has(command.action) ? enqueue(command, ready) : send(command);
+	}
+	/** Sends `command` after the input before it, but soon: what is still waiting then was meant for the page it leaves. */
+	function leave(command: Command) {
+		const before = line.current;
+		line.current = newLine();
+		const soon = new Promise((resolve) => setTimeout(resolve, leaveMs));
+		const answer = Promise.race([before.last, soon]).then(() => {
+			before.left = true;
+			return send(command);
+		});
+		line.current.last = answer;
+		return answer;
+	}
+	/** Keeps down, up and the typing after them in order. */
+	function enqueue(command: Command, ready?: Promise<unknown>) {
+		const mine = line.current;
 		// Coalesce consecutive moves, and consecutive scrolls at one place, behind a slow round trip, never across a
 		// click or key.
 		const moving = command.action === "mouse" && command.event === "move";
-		const last = waiting.current?.command;
+		const last = mine.waiting?.command;
 		if (moving && last?.action === "mouse") {
-			waiting.current!.command = command;
+			mine.waiting!.command = command;
 			return Promise.resolve(undefined);
 		}
 		if (command.action === "scroll" && last?.action === "scroll" && last.x === command.x && last.y === command.y) {
-			waiting.current!.command = { ...command, dx: last.dx + command.dx, dy: last.dy + command.dy };
+			mine.waiting!.command = { ...command, dx: last.dx + command.dx, dy: last.dy + command.dy };
 			return Promise.resolve(undefined);
 		}
-		ready?.catch(() => {}); // reported at its turn, below
 		const { promise, resolve } = Promise.withResolvers<Reply | undefined>();
 		const entry = { command };
-		waiting.current = moving || command.action === "scroll" ? entry : undefined;
-		async function send() {
-			if (waiting.current === entry) waiting.current = undefined;
-			try {
-				await ready;
-				resolve(await run(entry.command));
-			} catch (reason) {
-				setError(reason instanceof Error ? reason.message : String(reason));
-				resolve(undefined);
-			}
+		mine.waiting = moving || command.action === "scroll" ? entry : undefined;
+		const failed = ready?.then(
+			() => undefined,
+			(reason: Error) => reason,
+		);
+		async function next() {
+			if (mine.waiting === entry) mine.waiting = undefined;
+			const reason = await failed;
+			if (reason && !mine.left) setError(reason.message);
+			resolve(reason || mine.left ? undefined : await send(entry.command));
 		}
-		queue.current = queue.current.then(async () => {
+		mine.last = mine.last.then(async () => {
 			if (command.action !== "scroll") {
-				await Promise.all(scrolls.current);
-				return send();
+				await Promise.all(mine.scrolls);
+				return next();
 			}
 			// Scrolls add up in any order, so a few may be under way at once; whatever follows waits for them all.
-			while (scrolls.current.size >= lanes) await Promise.race(scrolls.current);
-			const sent = send().finally(() => scrolls.current.delete(sent));
-			scrolls.current.add(sent);
+			while (mine.scrolls.size >= lanes) await Promise.race(mine.scrolls);
+			const sent = next().finally(() => mine.scrolls.delete(sent));
+			mine.scrolls.add(sent);
 		});
 		return promise;
 	}

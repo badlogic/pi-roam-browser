@@ -7,7 +7,7 @@ import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 import { BrowserEngine } from "../engine.ts";
-import type { BrowserState, Command, Scope } from "../protocol.ts";
+import type { BrowserState, Command, Reply, Scope } from "../protocol.ts";
 
 async function fixture(t: TestContext, idle?: number) {
 	const root = await mkdtemp(join(tmpdir(), "pi-roam-browser-"));
@@ -326,55 +326,161 @@ test("Pi's long typing and its wait for an element let a person's keys in betwee
 	await missing;
 });
 
-test("while a page is being left, others' keys go on, and a copy or paste is refused", async (t) => {
-	const { url, run, human, state, evaluate, slow } = await fixture(t);
+test("while a page is being left, others' keys go on, and a copy that can't be read is refused", async (t) => {
+	const { url, run, human, evaluate, slow } = await fixture(t);
 	await run({ action: "navigate", url });
-	const { active: tab, document } = await until(state, (s) => s.document !== "");
 	await evaluate("document.body.innerHTML = '<a href=/slow>Slow</a>'; undefined");
 	const settled: string[] = [];
 	const note = (name: string, command: Promise<unknown>) => command.finally(() => settled.push(name));
 	const click = note("click", run({ action: "click", selector: "a" }));
 	await slow;
-	const at = { tab, document };
-	const copy = note("copy", human({ action: "key", key: "Control+c", at }));
-	const refused = assert.rejects(copy, /page changed just before/);
+	const copy = assert.rejects(note("copy", human({ action: "key", key: "Control+c" })), /isn't answering/);
 	await note("key", human({ action: "key", key: "ArrowDown" }));
-	assert.deepEqual(settled, ["key"]);
-	await Promise.all([click, refused]);
-	assert.equal(await evaluate("location.pathname"), "/slow");
+	await copy;
+	assert.deepEqual(settled, ["copy", "key"]);
+	assert.equal(new URL(String(((await click) as Reply).result)).pathname, "/slow", "the click answers from there");
 });
 
-test("a copy or paste is only for the document the person saw", async (t) => {
+test("a copy or paste is only for the page in the picture the person saw", async (t) => {
 	const { url, run, human, state, evaluate } = await fixture(t);
 	await run({ action: "navigate", url });
-	const field = "document.querySelector('#text')";
+	let newest = 0;
 	const seen = async () => {
-		const { active, document } = await until(state, (s) => s.document !== "" && s.tabs.length > 0);
-		return { tab: active, document };
+		// The newest picture there will be, as nothing moves.
+		for (let still = 0; still < 10; still++) {
+			const { frame, revision } = await state();
+			if (!frame || revision > newest) still = 0;
+			newest = Math.max(newest, revision);
+			await delay(50);
+		}
+		return { tab: (await state()).active, revision: newest };
 	};
-	const at = await seen();
-	const both = async (at: { tab: string; document: string }) => {
-		await evaluate(`${field}.value = "mine"; ${field}.select()`);
+	type Seen = Awaited<ReturnType<typeof seen>>;
+	let field = "document.querySelector('#text')";
+	const both = async (at: Seen) => {
+		await evaluate(`${field}.value = "mine"; ${field}.focus(); ${field}.select()`);
 		const { copied } = await human({ action: "key", key: "Control+c", at });
 		await human({ action: "paste", text: "pasted", at });
 		return [copied, await evaluate(`${field}.value`)];
 	};
-	const refused = async (at: { tab: string; document: string }) => {
-		await evaluate(`${field}.value = "kept"; ${field}.select()`);
+	const refused = async (at: Seen) => {
+		await evaluate(`${field}.value = "kept"; ${field}.focus(); ${field}.select()`);
 		const changed = /page changed just before/;
 		await assert.rejects(human({ action: "paste", text: "pasted", at }), changed);
 		await assert.rejects(human({ action: "key", key: "Control+x", at }), changed);
 		assert.equal(await evaluate(`${field}.value`), "kept");
 	};
+	let at = await seen();
 	await evaluate("history.pushState(null, '', '/moved')");
-	assert.deepEqual(await both(at), ["mine", "pasted"], "still the same document");
+	assert.deepEqual(await both(at), ["mine", "pasted"], "still the same page");
 	await human({ action: "reload" });
 	await refused(at);
-	const again = await seen();
-	assert.deepEqual(await both(again), ["mine", "pasted"]);
+	at = await seen();
+	assert.deepEqual(await both(at), ["mine", "pasted"]);
+
+	// Nobody watches while the page changes.
+	await human({ action: "pause" });
+	await human({ action: "resume" });
+	await human({ action: "reload" });
+	await refused(at);
+
+	at = await seen();
+	const inside = "document.querySelector('iframe').contentDocument";
+	await evaluate(`new Promise((done) => {
+		const frame = document.createElement("iframe");
+		frame.src = "/?inside";
+		frame.onload = done;
+		document.body.prepend(frame);
+	}).then(() => {})`);
+	assert.deepEqual(await both(at), ["mine", "pasted"], "a frame beside the field");
+	field = `${inside}.querySelector("#text")`;
+	await refused(at);
+	at = await seen();
+	assert.deepEqual(await both(at), ["mine", "pasted"], "in the frame");
+	await evaluate(`new Promise((done) => {
+		const frame = document.querySelector("iframe");
+		frame.onload = done;
+		frame.contentWindow.location.reload();
+	}).then(() => {})`);
+	await refused(at);
+
+	field = "document.querySelector('#text')";
+	at = await seen();
 	await run({ action: "new", url });
-	await refused(again);
-	await refused({ ...(await seen()), tab: again.tab });
+	await refused(at);
+	await refused({ ...at, revision: (await seen()).revision });
+});
+
+test("Pi's click that can't act in its turn does nothing later, when a person has typed", async (t) => {
+	const { url, run, human, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	await evaluate(`document.body.innerHTML = '<form><input id=draft><button>Send</button></form>' +
+			'<div id=cover style="position:fixed;inset:0"></div>';
+		sent = []; draft.focus();
+		document.forms[0].onsubmit = (e) => { e.preventDefault(); sent.push(draft.value); }; undefined`);
+	const click = assert.rejects(run({ action: "click", selector: "button" }), /Timeout/);
+	await delay(300);
+	await human({ action: "type", text: "draft" });
+	await evaluate("cover.remove()");
+	await click;
+	await delay(1000);
+	assert.deepEqual(await evaluate("[draft.value, sent]"), ["draft", []]);
+});
+
+test("Pi waits for an element without touching the page, and takes the one that is there in the end", async (t) => {
+	const { url, run, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	await evaluate(`document.body.innerHTML = '<button disabled>Go</button><input readonly>';
+		heard = [];
+		for (const type of ["pointermove", "mouseover", "mouseenter", "focusin", "click"])
+			addEventListener(type, (e) => heard.push(type), true);
+		undefined`);
+	const click = run({ action: "click", selector: "button" });
+	const fill = run({ action: "fill", selector: "input", text: "filled" });
+	await delay(500);
+	assert.deepEqual(await evaluate("heard"), []);
+	await evaluate("document.body.innerHTML = '<button>Go</button><input>'; undefined");
+	await Promise.all([click, fill]);
+	assert.equal(await evaluate("heard.includes('click') && document.querySelector('input').value"), "filled");
+});
+
+test("a person's copy and cut stay out of the clipboard Pi and other conversations share", async (t) => {
+	const { url, run, human, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	const pasted = async () => {
+		await evaluate("document.body.innerHTML = '<textarea></textarea>'; document.querySelector('textarea').focus()");
+		await run({ action: "key", key: "ControlOrMeta+v" });
+		return evaluate("document.querySelector('textarea').value");
+	};
+	await evaluate("document.body.innerHTML = '<input value=shared>'; document.querySelector('input').select()");
+	await run({ action: "key", key: "ControlOrMeta+c" });
+	assert.equal(await pasted(), "shared", "Pi's own copy");
+
+	const set = "e.preventDefault(); e.clipboardData.setData('text/plain', 'private')";
+	const pages = {
+		"the page leaves it to Chromium": "",
+		"the page sets it": set,
+		"the page sets it and stops there": `e.stopPropagation(); ${set}`,
+		"the page sets it and stops at once": `e.stopImmediatePropagation(); ${set}`,
+		"the page adds a file": `${set}; e.clipboardData.items.add(new File(["private"], "a.txt", { type: "text/plain" }))`,
+	};
+	for (const [name, script] of Object.entries(pages)) {
+		for (const key of ["Command+c", "Command+x"]) {
+			await evaluate(`document.body.innerHTML = '<input value=private>'; heard = [];
+				field = document.querySelector("input"); field.select();
+				field.oninput = (e) => heard.push(e.inputType);
+				for (const type of ["copy", "cut"]) field.addEventListener(type, (e) => { ${script} }); undefined`);
+			assert.equal((await human({ action: "key", key })).copied, "private", name);
+			const cut = key === "Command+x" && script === "";
+			assert.equal(await evaluate("field.value"), cut ? "" : "private", name);
+			assert.deepEqual(await evaluate("heard"), cut ? ["deleteByCut"] : []);
+			if (cut) {
+				await human({ action: "key", key: "Command+z" });
+				assert.equal(await evaluate("field.value"), "private", "undone in one step");
+			}
+			assert.equal(await pasted(), "shared", `${name}, ${key}`);
+		}
+	}
 });
 
 test("the other keys that copy and cut answer their text too", async (t) => {

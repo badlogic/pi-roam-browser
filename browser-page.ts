@@ -2,12 +2,13 @@ import { createWriteStream } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
-import type { Page, Request } from "playwright";
+import { setTimeout as delay } from "node:timers/promises";
+import type { Frame, Locator, Page, Request } from "playwright";
 import { copiedBy } from "./copied.ts";
 import { copies, systemKey } from "./keys.ts";
 import { pasteInto } from "./pasted.ts";
 import type { Command, Panel, Point, Region, Reply, Scope } from "./protocol.ts";
-import type { Turns } from "./turns.ts";
+import { type Turns, unanswered, within } from "./turns.ts";
 
 // Track requests from their start, not just their response: a request made during
 // a pause can complete after the agent has been allowed back in.
@@ -144,40 +145,68 @@ async function pressKey(page: Page, key: string, agent: boolean) {
 	}
 }
 
-// A click also waits for the page it leads to, and either may wait for its element. The others wait this long at most.
+// Input that waits for something in the page gives up after `inputMs`, and with it its turn. Before that, Pi's clicks and
+// fills wait up to `elementMs` for their element, as Playwright does.
 const inputMs = 1000;
+const elementMs = 10_000;
 const typedAtOnce = 50;
 
-/** Does `command` in `page`, its input in turn. `check` throws where that is no longer the page a person meant. */
+/** Does `command` in `page`, its input in turn. `check` throws where a frame no longer has the page a person saw. */
 export async function pageAction(
 	{ page, turns }: { page: Page; turns: Turns },
 	command: Command,
 	{ folder, agent }: Scope,
-	check: () => void,
+	check: (frames: Frame[]) => void,
 	signal?: AbortSignal,
 ): Promise<Reply> {
-	function input<T>(act: (keep: () => void) => Promise<T>, most?: number) {
-		return turns.take((keep) => {
+	function input<T>(act: () => Promise<T>) {
+		return turns.take(() => {
 			signal?.throwIfAborted();
-			return act(keep);
-		}, most);
+			return act();
+		});
 	}
-	/** Input that first asks the page something, which Chromium leaves unanswered while it loads another. */
-	function asking<T>(act: (check: () => void) => Promise<T>) {
-		return input(
-			(keep) =>
-				act(() => {
-					keep();
-					check();
-				}),
-			inputMs,
-		);
+	/**
+	 * Input that first asks the page something, and calls `ready` before it acts. Chromium leaves a page's questions open
+	 * while it loads another one: an answer that comes too late must not act any more.
+	 */
+	function asking<T>(act: (ready: (frames: Frame[]) => void) => Promise<T>) {
+		return input(async () => {
+			let state: "asking" | "acting" | "late" = "asking";
+			const acted = act((frames) => {
+				if (state === "late") throw unanswered();
+				check(frames);
+				state = "acting";
+			});
+			if (!(await within(acted, inputMs)) && state === "asking") {
+				state = "late";
+				acted.catch(() => {});
+				throw unanswered();
+			}
+			return acted;
+		});
 	}
-	async function click(selector: string) {
-		const target = page.locator(selector);
-		await target.click({ trial: true, signal });
-		await input(() => target.click({ signal }), inputMs);
+	/**
+	 * Acts on an element once it is `usable`. It waits for that without touching the page, and outside its turn; then it has
+	 * one try, so that it never acts on what a person has made of the page since.
+	 */
+	async function onElement(
+		selector: string,
+		usable: "isEnabled" | "isEditable",
+		act: (element: Locator, options: { timeout: number; signal?: AbortSignal }) => Promise<void>,
+	) {
+		const element = page.locator(selector);
+		const end = performance.now() + elementMs;
+		const left = () => ({ timeout: Math.max(1, end - performance.now()), signal });
+		for (;;) {
+			await element.waitFor({ state: "visible", ...left() });
+			if (await element[usable](left())) break;
+			if (performance.now() >= end) throw new Error(`The element ${selector} stayed disabled or read-only.`);
+			await delay(100, undefined, { signal });
+		}
+		await input(() => act(element, { timeout: inputMs, signal }));
 	}
+	const click = (selector: string) =>
+		onElement(selector, "isEnabled", (element, options) => element.click({ ...options, noWaitAfter: true }));
 	const navigation = { waitUntil: "domcontentloaded", signal } as const;
 	switch (command.action) {
 		case "new":
@@ -200,13 +229,15 @@ export async function pageAction(
 			break;
 		case "click":
 			await click(command.selector);
+			// Where that leads to another page, its answer comes from there.
+			await within(
+				page.evaluate(() => {}).catch(() => page.evaluate(() => {}).catch(() => {})),
+				elementMs,
+			);
 			break;
-		case "fill": {
-			const field = page.locator(command.selector);
-			await (await field.elementHandle({ signal }))?.waitForElementState("editable", { signal });
-			await input(() => field.fill(command.text, { signal }), inputMs);
+		case "fill":
+			await onElement(command.selector, "isEditable", (element, options) => element.fill(command.text, options));
 			break;
-		}
 		case "type": {
 			// A long text takes its time, so others get their turn in between.
 			const text = [...command.text];
@@ -216,12 +247,12 @@ export async function pageAction(
 		}
 		case "paste":
 			if (command.text || command.picture)
-				await asking((check) => pasteInto(page, check, command.text, command.picture));
+				await asking((ready) => pasteInto(page, ready, command.text, command.picture));
 			break;
 		case "key": {
 			const press = () => pressKey(page, systemKey(command.key, process.platform), agent);
 			if (agent || !copies(command.key)) await input(press);
-			else return { copied: await asking((check) => copiedBy(page, check, press)) };
+			else return { copied: await asking((ready) => copiedBy(page, ready, press)) };
 			break;
 		}
 		case "mouse": {

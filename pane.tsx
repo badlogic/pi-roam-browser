@@ -253,7 +253,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 			setDraft({ id: ++serial.current, tab: state.active, annotation: reply.annotation });
 	}
 	// The page a copy or paste is for: Pi or someone else may open another while it is on its way.
-	const at = state && { tab: state.active, document: state.document };
+	const at = state && { tab: state.active, revision: state.revision };
 	/** The copy whose text is not in the person's clipboard yet. */
 	const copying = useRef<Promise<Reply | undefined>>(undefined);
 	async function copy(command: Extract<Command, { action: "key" }>) {

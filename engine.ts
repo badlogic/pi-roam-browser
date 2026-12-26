@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { BrowserContext, CDPSession, chromium, Page } from "playwright";
+import type { BrowserContext, CDPSession, chromium, Frame, Page } from "playwright";
 import { diagnostics, pageAction } from "./browser-page.ts";
 import type { BrowserState, Command, Point, Reply, Scope, Viewport } from "./protocol.ts";
 import { Turns } from "./turns.ts";
@@ -31,8 +31,8 @@ class Tab {
 	readonly page: Page;
 	readonly logs: ReturnType<typeof diagnostics>;
 	readonly turns = new Turns();
-	/** Names the page's document while a pane watches: another with each load, not where a page only changes its address. */
-	document = "";
+	/** The newest revision when each frame last loaded a page: a picture up to that one shows what was there before. */
+	readonly loaded = new WeakMap<Frame, number>();
 	session?: Promise<CDPSession>;
 	timer?: NodeJS.Timeout;
 	frame?: Uint8Array<ArrayBuffer>;
@@ -48,10 +48,34 @@ class Tab {
 	private still?: NodeJS.Timeout;
 	private late?: NodeJS.Timeout;
 	private sharpening = false;
+	private loads = 0;
 
 	constructor(page: Page, paused: () => boolean) {
 		this.page = page;
 		this.logs = diagnostics(page, paused);
+		// A page that only changes its address navigates too, but asks for nothing.
+		const asked = new WeakSet<Frame>();
+		page.on("request", (request) => {
+			if (!request.isNavigationRequest()) return;
+			try {
+				asked.add(request.frame());
+			} catch {
+				asked.add(page.mainFrame()); // a page that just opened has no frame to name yet
+			}
+		});
+		page.on("framenavigated", (frame) => {
+			if (asked.delete(frame) || /^(about|data|blob):/.test(frame.url())) this.load(frame);
+		});
+	}
+
+	private load(frame: Frame) {
+		this.loads++;
+		this.loaded.set(frame, revision);
+		// What is on its way shows the page before. The new one may look the same, so the stream may stay silent.
+		this.streamed = "";
+		clearTimeout(this.still);
+		clearTimeout(this.late);
+		void this.session?.then((session) => this.sharpen(session)).catch(() => {});
 	}
 
 	async resize({ width, height }: Viewport) {
@@ -149,11 +173,6 @@ class Tab {
 				void this.sharpen(session);
 			}
 		});
-		session.on("Page.frameNavigated", ({ frame }) => {
-			if (!frame.parentId) this.document = frame.loaderId;
-		});
-		await session.send("Page.enable");
-		this.document = (await session.send("Page.getFrameTree")).frameTree.frame.loaderId;
 		await session.send("Page.startScreencast", { format: "jpeg", quality: movingQuality });
 		return session;
 	}
@@ -171,14 +190,15 @@ class Tab {
 			return;
 		}
 		this.sharpening = true;
-		const { streamed } = this;
+		const { streamed, loads } = this;
 		try {
 			const { data } = await session.send("Page.captureScreenshot", { format: "webp", quality: sharpQuality });
-			if (this.streamed !== streamed) return;
+			if (this.streamed !== streamed || this.loads !== loads) return;
 			clearTimeout(this.late);
 			this.publish(Buffer.from(data, "base64"));
 		} catch {
-			// The page closed or navigated: the stream's own picture stands.
+			// The page closed or navigated: the stream's own picture stands, or a page that just loaded has none yet.
+			if (this.session && !this.streamed) this.still = setTimeout(() => void this.sharpen(session), stillMs);
 		} finally {
 			this.sharpening = false;
 		}
@@ -303,7 +323,6 @@ class Project {
 		return {
 			tabs: group.tabs.map((tab) => ({ id: tab.id, title: tab.title, url: tab.page.url() })),
 			active: active?.id ?? "",
-			document: active?.document ?? "",
 			fitPane: active?.fitPane ?? true,
 			viewport: active?.page.viewportSize() ?? viewport,
 			control: this.access.signal.aborted ? "paused" : group.agents ? "agent" : "idle",
@@ -397,15 +416,16 @@ class Project {
 		}
 		const at = "at" in command ? command.at : undefined;
 		const changed = "The page changed just before, so nothing was copied or pasted.";
-		function check() {
-			if (at && (group.active?.id !== at.tab || tab?.document !== at.document)) throw new Error(changed);
+		function check(frames: Frame[]) {
+			if (!at) return;
+			const gone = frames.some((frame) => (tab!.loaded.get(frame) ?? -1) >= at.revision);
+			if (gone || group.active?.id !== at.tab) throw new Error(changed);
 		}
 		try {
 			return await pageAction(tab, command, scope, check, signal);
 		} catch (error) {
 			// The page's own answer can come before the news of its successor.
 			if (at && String(error).includes("context was destroyed")) throw new Error(changed);
-			check();
 			throw error;
 		}
 	}

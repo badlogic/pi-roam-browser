@@ -1,4 +1,4 @@
-import type { Page } from "playwright";
+import type { Frame, Page } from "playwright";
 import { atFocus } from "./copied.ts";
 import type { Picture } from "./protocol.ts";
 
@@ -91,16 +91,21 @@ function paste(_focused: Node, { text, picture }: Pasted) {
 }
 
 /**
- * Pastes into the page what a person's own clipboard has, once `check` found it is still the page they meant. The remote
- * browser's clipboard stays as it is.
+ * Pastes into the page what a person's own clipboard has, once `ready` found nothing against it. The remote browser's
+ * clipboard stays as it is.
  */
-export async function pasteInto(page: Page, check: () => void, text?: string, picture?: Picture): Promise<void> {
+export async function pasteInto(
+	page: Page,
+	ready: (frames: Frame[]) => void,
+	text?: string,
+	picture?: Picture,
+): Promise<void> {
 	const pasted: Pasted = {
 		text,
 		picture: picture && { type: picture.type, base64: Buffer.from(picture.bytes).toString("base64") },
 	};
-	await atFocus(page, (focused) => {
-		check();
+	await atFocus(page, (focused, frames) => {
+		ready(frames);
 		return focused.evaluate(paste, pasted);
 	});
 }

@@ -15,11 +15,8 @@ export class Turns {
 		this.patience = patience;
 	}
 
-	/**
-	 * Runs `input` once those before it are done. The next one starts when it is done, or after `most` ms unless it called
-	 * `keep` by then; called later, that throws.
-	 */
-	async take<T>(input: (keep: () => void) => Promise<T>, most?: number): Promise<T> {
+	/** Runs `input` once those before it are done, however long it takes itself. */
+	async take<T>(input: () => Promise<T>): Promise<T> {
 		const before = this.last;
 		const { promise, resolve: done } = Promise.withResolvers<void>();
 		this.last = promise;
@@ -29,30 +26,20 @@ export class Turns {
 			throw unanswered();
 		}
 		this.since = performance.now();
-		let over = false;
-		const end = () => {
-			over = true;
-			done();
-		};
-		const timer = most === undefined ? undefined : setTimeout(end, most);
-		const keep = () => {
-			if (over) throw unanswered();
-			clearTimeout(timer);
-		};
 		try {
-			return await input(keep);
+			return await input();
 		} finally {
-			clearTimeout(timer);
 			done();
 		}
 	}
 }
 
-function unanswered() {
+export function unanswered() {
 	return new Error("The page isn't answering, so this didn't reach it. Try again, or reload the page.");
 }
 
-async function within(promise: Promise<void>, ms: number): Promise<boolean> {
+/** Whether `promise` is done within `ms`. */
+export async function within(promise: Promise<unknown>, ms: number): Promise<boolean> {
 	let timer: NodeJS.Timeout | undefined;
 	const late = new Promise<boolean>((resolve) => {
 		timer = setTimeout(resolve, Math.max(0, ms), false);

@@ -20,7 +20,6 @@ const url = "http://localhost:3000/";
 const initial: BrowserState = {
 	tabs: [{ id: "1", title: "Example", url }],
 	active: "1",
-	document: "first",
 	fitPane: true,
 	viewport,
 	control: "agent",
@@ -33,6 +32,8 @@ async function render() {
 	const batches: { notes: Annotation[]; message: string }[] = [];
 	const state = { ...initial };
 	const copied: { text?: string; fails?: boolean } = {};
+	/** While set, what is typed gets no answer, as from a page that hangs. */
+	const hanging: { until?: Promise<void> } = {};
 	async function run(command: Command): Promise<Reply> {
 		if (command.action === "state")
 			return { state: { ...state, frame: command.since === state.revision ? undefined : state.frame } };
@@ -47,6 +48,9 @@ async function render() {
 			case "resize":
 				state.fitPane = false;
 				state.viewport = { width: command.width, height: command.height };
+				break;
+			case "type":
+				await hanging.until;
 				break;
 			case "key":
 				if (copied.fails) throw new Error("The page isn't answering");
@@ -76,7 +80,7 @@ async function render() {
 		fireEvent.pointerDown(surface, { clientX: x, clientY: y });
 		fireEvent.pointerUp(surface, { clientX: x2, clientY: y2 });
 	}
-	return { commands, batches, surface, select, state, copied };
+	return { commands, batches, surface, select, state, copied, hanging };
 }
 
 async function click(name: string) {
@@ -169,7 +173,7 @@ it("a paste right after a copy waits for the copied text, and is refused where t
 		fireEvent.paste(field, { clipboardData: { getData: () => own, files: [] } });
 		fireEvent.keyDown(field, { key: "x" });
 	};
-	const at = { tab: "1", document: "first" };
+	const at = { tab: "1", revision: 7 };
 	const copy = { action: "key", key: "Control+c", at };
 	const typed = { action: "type", text: "x" };
 	copied.text = "just copied";
@@ -185,6 +189,54 @@ it("a paste right after a copy waits for the copied text, and is refused where t
 	await page.screen.findByText(/^Nothing was pasted, because the copy/);
 	await waitFor(() => assert.equal(commands.length, 2));
 	assert.deepEqual(commands, [copy, typed]);
+});
+
+it("a page that hangs doesn't hold up pausing Pi or leaving it, and gets nothing more once left", async () => {
+	const { commands, hanging } = await render();
+	const field = page.screen.getByLabelText("Type into the page");
+	const hang = Promise.withResolvers<void>();
+	hanging.until = hang.promise;
+	for (const key of ["a", "b"]) fireEvent.keyDown(field, { key });
+	await waitFor(() => assert.equal(commands.length, 1));
+	await click("Pause Pi");
+	await page.screen.findByText("Pi is paused");
+	await click("Reload");
+	fireEvent.keyDown(field, { key: "Enter" });
+	await waitFor(() => assert.equal(commands.length, 4));
+	hang.resolve();
+	fireEvent.keyDown(field, { key: "Tab" });
+	await waitFor(() => assert.equal(commands.length, 5));
+	assert.deepEqual(commands, [
+		{ action: "type", text: "a" },
+		{ action: "pause" },
+		{ action: "reload" },
+		{ action: "key", key: "Enter" },
+		{ action: "key", key: "Tab" },
+	]);
+});
+
+it("leaving a page waits for what was typed before", async () => {
+	const { commands } = await render();
+	const field = page.screen.getByLabelText("Type into the page");
+	for (const key of ["a", "b"]) fireEvent.keyDown(field, { key });
+	fireEvent.click(page.screen.getByRole("button", { name: "Reload" }));
+	await waitFor(() => assert.equal(commands.length, 3));
+	assert.deepEqual(
+		commands.map((command) => command.action),
+		["type", "type", "reload"],
+	);
+});
+
+it("a paste names the picture on screen, not a newer one that has not arrived", async () => {
+	const { commands, state } = await render();
+	const field = page.screen.getByLabelText("Type into the page");
+	state.revision = 9;
+	state.frame = undefined;
+	state.control = "idle";
+	await page.screen.findByText("You and Pi share this browser");
+	fireEvent.paste(field, { clipboardData: { getData: () => "text", files: [] } });
+	await waitFor(() => assert.equal(commands.length, 1));
+	assert.deepEqual(commands, [{ action: "paste", at: { tab: "1", revision: 7 }, text: "text" }]);
 });
 
 it("a paste is one command, in order with the typing after it, and says so where the text is too long", async () => {

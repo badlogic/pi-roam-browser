@@ -35,33 +35,3 @@ test("a hanging input refuses those behind it, the later ones at once, until it 
 	await first;
 	assert.equal(await next(), 1);
 });
-
-test("a wait that is part of an input lets the others go on after its limit", async () => {
-	const turns = new Turns();
-	const waiting = Promise.withResolvers<string>();
-	const click = turns.take(() => waiting.promise, 1);
-	assert.equal(await turns.take(async () => "typed"), "typed");
-	waiting.resolve("clicked");
-	assert.equal(await click, "clicked");
-});
-
-test("an input that keeps its turn in time has it to the end, and one that is late can't act", async () => {
-	const turns = new Turns();
-	const asked = Promise.withResolvers<void>();
-	const steps: string[] = [];
-	const kept = turns.take(async (keep) => {
-		keep();
-		await new Promise((resolve) => setTimeout(resolve, 20));
-		steps.push("kept");
-	}, 1);
-	const late = turns.take(async (keep) => {
-		await asked.promise;
-		keep();
-		steps.push("late");
-	}, 1);
-	await turns.take(async () => steps.push("next"));
-	asked.resolve();
-	await assert.rejects(late, /isn't answering/);
-	await kept;
-	assert.deepEqual(steps, ["kept", "next"]);
-});

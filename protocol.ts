@@ -59,8 +59,8 @@ export const parameters = {
 	download: file,
 } as const;
 
-/** The tab and document a person sees as they press a key: what they copy or paste is for no other. */
-const place = obj({ tab: str({ max: 128 }), document: str({ max: 128 }) });
+/** The tab and frame a person sees as they press a key: what they copy or paste is for no page that came after. */
+const seen = obj({ tab: str({ max: 128 }), revision: int() });
 
 export const Command = union([
 	// With `viewer` (one mounted pane) the answer waits for that pane's next frame, each frame answering one request.
@@ -81,8 +81,8 @@ export const Command = union([
 	obj({ action: lit("click"), ...parameters.click }),
 	obj({ action: lit("fill"), ...parameters.fill }),
 	obj({ action: lit("type"), ...parameters.type }),
-	obj({ action: lit("paste"), text: opt(str({ max: pasteLimit })), picture: opt(picture), at: opt(place) }),
-	obj({ action: lit("key"), ...parameters.key, at: opt(place) }),
+	obj({ action: lit("paste"), text: opt(str({ max: pasteLimit })), picture: opt(picture), at: opt(seen) }),
+	obj({ action: lit("key"), ...parameters.key, at: opt(seen) }),
 	obj({ action: lit("mouse"), ...parameters.mouse }),
 	obj({ action: lit("scroll"), ...parameters.scroll }),
 	obj({ action: lit("evaluate"), ...parameters.evaluate }),
@@ -96,7 +96,6 @@ export type BrowserState = {
 	scroll?: Point;
 	tabs: { id: string; title: string; url: string }[];
 	active: string;
-	document: string;
 	fitPane: boolean;
 	viewport: Viewport;
 	/** Who acts now: `agent` while one of its calls runs, `paused` while a person keeps agents out. */
