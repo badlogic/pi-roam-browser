@@ -10,6 +10,8 @@ import {
 	UploadFileIcon,
 } from "@earendil-works/pi-roam/v1/web";
 import { useRef, useState } from "react";
+import { writeCopied } from "./clipboard.ts";
+import { copies } from "./keys.ts";
 import styles from "./pane.module.css";
 import type { Annotation, BrowserState, Command, Panel, Reply } from "./protocol.ts";
 import { bounds, Screen } from "./screen.tsx";
@@ -244,6 +246,16 @@ export function BrowserPane({ run, send }: BrowserProps) {
 	}
 	function interact(command: Command) {
 		if (command.action === "annotate" && (draft || sending)) return;
+		if (command.action === "key" && copies(command.key)) {
+			const copied = Promise.withResolvers<string | undefined>();
+			writeCopied(copied.promise).catch((reason: Error) => setError(reason.message));
+			act(
+				command,
+				(reply) => copied.resolve(reply.copied),
+				() => copied.resolve(undefined),
+			);
+			return;
+		}
 		act(command, (reply) => {
 			if (command.action === "inspect") setOutput({ tab: active, tool: "elements", text: String(reply.result) });
 			if (reply.annotation && state)

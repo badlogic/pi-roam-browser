@@ -163,6 +163,45 @@ test("a Mac's shortcuts edit as on a Mac, whatever Chromium runs on, and hold no
 	assert.equal(await evaluate(`${lines}.value`), "one a");
 });
 
+test("a person's copy and cut answer what the page copied, and only that", async (t) => {
+	const { url, run, human, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	const press = async (key: string) => (await human({ action: "key", key })).copied;
+	const show = (html: string, script: string) =>
+		evaluate(`document.body.innerHTML = ${JSON.stringify(html)}; ${script}; undefined`);
+	const field = "document.querySelector('textarea')";
+
+	await show("<textarea>one two</textarea>", `${field}.focus(); ${field}.setSelectionRange(0, 0)`);
+	assert.equal(await press("Command+c"), undefined, "nothing selected");
+	await human({ action: "key", key: "Command+Shift+ArrowRight" });
+	assert.equal(await press("Command+c"), "one two");
+	assert.equal(await press("Control+c"), "one two");
+	assert.equal((await run({ action: "key", key: "Control+c" })).copied, undefined, "Pi's copy is nobody's");
+	assert.equal(await press("Command+x"), "one two");
+	assert.equal(await evaluate(`${field}.value`), "");
+	assert.equal(await press("Command+x"), undefined, "what was copied before");
+	await evaluate("navigator.clipboard.writeText('the page wrote this').catch(() => {})");
+	assert.equal(await press("Command+c"), undefined, "what the page writes by itself");
+
+	const select = "getSelection().selectAllChildren(document.querySelector('p'))";
+	await show("<p>some <b>text</b></p>", select);
+	assert.equal(await press("Command+x"), undefined, "nothing to cut");
+	assert.equal(await press("Command+c"), "some text");
+	await show("<p contenteditable>some <b>text</b></p>", `document.querySelector('p').focus(); ${select}`);
+	assert.equal(await press("Command+x"), "some text");
+	const own = "e.preventDefault(); e.stopPropagation(); e.clipboardData.setData('text/plain', 'made by the page')";
+	await show("<p>some text</p>", `document.querySelector('p').addEventListener('copy', (e) => { ${own} }); ${select}`);
+	assert.equal(await press("Command+c"), "made by the page");
+
+	const shadow = "document.querySelector('div').attachShadow({ mode: 'open' })";
+	await show("<div></div>", `${shadow}.innerHTML = '<iframe srcdoc="<textarea>framed</textarea>">'`);
+	await evaluate(`new Promise((done) => {
+		const frame = document.querySelector('div').shadowRoot.querySelector('iframe');
+		frame.onload = () => { frame.contentDocument.querySelector('textarea').select(); done(); };
+	})`);
+	assert.equal(await press("Command+c"), "framed");
+});
+
 test("project authentication persists, tabs are conversation-scoped and other profiles stay isolated", async (t) => {
 	const { url, engine, state, run, evaluate } = await fixture(t);
 	await run({ action: "new", url });

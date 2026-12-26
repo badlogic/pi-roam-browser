@@ -47,6 +47,7 @@ Drag the divider to change the page's actual viewport. Click the dimensions for 
 - **It reaches what the server reaches,** `localhost` and the local network included. There is no list of allowed sites. That adds little where Pi has a shell on the server anyway. In a session where you switched the shell off, switch **Browser tools** off too, and share it only with people who may use the browser: the switches stop agents, not the pane.
 - **One page, one size.** Everyone watching a conversation's tab sees the same page. With **Fit pane**, it takes the size of the pane opened or resized last.
 - **No phone keyboard on the page.** The page is a picture, so tapping one of its text fields doesn't open the keyboard. The address bar works. Ask Pi to fill in the field, or use a hardware keyboard.
+- **Copying takes the keyboard, and copies text only.** What you copy or cut with Cmd or Ctrl+C and X goes to your own clipboard, without pictures or formatting. A page's own **Copy** button doesn't reach it. Your browser may refuse, for example where Pi Roam isn't on HTTPS; the pane then says so.
 - **Pictures only.** No sound, at most 30 frames a second, and text is slightly soft while the page moves.
 - **Restarts close tabs.** So do plugin updates and 30 minutes without interaction. Sign-ins and site data stay.
 

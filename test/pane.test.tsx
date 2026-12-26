@@ -31,6 +31,7 @@ async function render() {
 	const commands: Command[] = [];
 	const batches: { notes: Annotation[]; message: string }[] = [];
 	const state = { ...initial };
+	const copied: { text?: string } = {};
 	async function run(command: Command): Promise<Reply> {
 		if (command.action === "state")
 			return { state: { ...state, frame: command.since === state.revision ? undefined : state.frame } };
@@ -46,6 +47,8 @@ async function render() {
 				state.fitPane = false;
 				state.viewport = { width: command.width, height: command.height };
 				break;
+			case "key":
+				return { copied: copied.text };
 			case "diagnostics":
 				return { result: [`entry: ${command.panel}`] };
 			case "inspect":
@@ -71,7 +74,7 @@ async function render() {
 		fireEvent.pointerDown(surface, { clientX: x, clientY: y });
 		fireEvent.pointerUp(surface, { clientX: x2, clientY: y2 });
 	}
-	return { commands, batches, surface, select, state };
+	return { commands, batches, surface, select, state, copied };
 }
 
 async function click(name: string) {
@@ -106,6 +109,54 @@ it("leaves Pi's hover alone while it acts; forwards scaled clicks, text, keys an
 		{ action: "pause" },
 		{ action: "resume" },
 	]);
+});
+
+it("a copy or cut key writes what the page copied into the person's clipboard, or says that it couldn't", async (t) => {
+	const own: { clipboard: string; refuses: boolean; asked: number } = { clipboard: "mine", refuses: false, asked: 0 };
+	class ClipboardItem {
+		readonly data: Record<string, Promise<Blob>>;
+		constructor(data: Record<string, Promise<Blob>>) {
+			this.data = data;
+		}
+	}
+	const clipboard = {
+		write: async ([item]: ClipboardItem[]) => {
+			own.asked++;
+			if (own.refuses) throw new DOMException("Not allowed", "NotAllowedError");
+			own.clipboard = await (await item.data["text/plain"]).text();
+		},
+	};
+	const before = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+	Object.defineProperty(navigator, "clipboard", { value: clipboard, configurable: true });
+	Object.assign(globalThis, { ClipboardItem });
+	t.after(() => {
+		if (before) Object.defineProperty(navigator, "clipboard", before);
+		else Reflect.deleteProperty(navigator, "clipboard");
+		Reflect.deleteProperty(globalThis, "ClipboardItem");
+	});
+	const { commands, copied } = await render();
+	const field = page.screen.getByLabelText("Type into the page");
+	const press = (key: string) => fireEvent.keyDown(field, { key, ctrlKey: true });
+	copied.text = "first";
+	press("c");
+	assert.equal(own.asked, 1, "asked in the key press itself, or Safari refuses");
+	await waitFor(() => assert.equal(own.clipboard, "first"));
+	copied.text = undefined;
+	press("c");
+	press("a");
+	await waitFor(() => assert.equal(commands.length, 3));
+	assert.equal(own.asked, 2, "no other key asks");
+	assert.equal(page.screen.queryByRole("alert") === null, true);
+	assert.equal(own.clipboard, "first", "nothing was copied");
+	own.refuses = true;
+	press("c");
+	press("a");
+	await waitFor(() => assert.equal(commands.length, 5));
+	assert.equal(page.screen.queryByRole("alert") === null, true, "nothing copied, nothing refused");
+	copied.text = "second";
+	press("x");
+	assert.match((await page.screen.findByRole("alert")).textContent!, /didn't let it into your own clipboard/);
+	assert.equal(own.clipboard, "first");
 });
 
 it("types what Option, dead keys, an input method and the emoji picker give, once each, on a Mac", async (t) => {

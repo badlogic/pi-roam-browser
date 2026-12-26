@@ -3,7 +3,8 @@ import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Page, Request } from "playwright";
-import { systemKey } from "./keys.ts";
+import { copiedBy } from "./copied.ts";
+import { copies, systemKey } from "./keys.ts";
 import type { Command, Panel, Point, Region, Reply, Scope } from "./protocol.ts";
 
 // Track requests from their start, not just their response: a request made during
@@ -176,9 +177,12 @@ export async function pageAction(
 		case "type":
 			await page.keyboard.type(command.text);
 			break;
-		case "key":
-			await pressKey(page, systemKey(command.key, process.platform), agent);
+		case "key": {
+			const press = () => pressKey(page, systemKey(command.key, process.platform), agent);
+			if (!agent && copies(command.key)) return { copied: await copiedBy(page, press) };
+			await press();
 			break;
+		}
 		case "mouse": {
 			const { x, y, event, button } = command;
 			if (event === "click") await page.mouse.click(x, y, { button });

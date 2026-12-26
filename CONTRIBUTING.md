@@ -23,6 +23,7 @@ The tests use disposable profiles, loopback sites and a scripted model. They do 
 
 - `pane.tsx`, `screen.tsx` and `use-browser.ts`: controls, pointer coordinates and frame polling.
 - `keys.ts`: which key presses are text, which are shortcuts and which the browser handles.
+- `copied.ts` and `clipboard.ts`: from the page's copy event to the person's clipboard.
 - `access.ts` and `server.ts`: caller authorization and the server-side entry point.
 - `engine.ts` and `browser-page.ts`: profile lifetime, tab isolation, pausing and Playwright actions.
 - `protocol.ts`, `contract.ts` and `worker.ts`: command schemas and agent tools.

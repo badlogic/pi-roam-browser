@@ -249,7 +249,11 @@ text.oninput = () => { const { value } = text; last = last.then(() => fetch("/re
 			["MacIntel", alt, "Navigation complete"],
 			["Win32", ctrl | alt, "First attempt complete"],
 		] as const) {
-			await using page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, storageState });
+			await using page = await browser.newPage({
+				viewport: { width: 1600, height: 1000 },
+				storageState,
+				permissions: ["clipboard-read", "clipboard-write"],
+			});
 			page.setDefaultTimeout(15_000);
 			await page.addInitScript((platform) => {
 				Object.defineProperty(navigator, "platform", { get: () => platform });
@@ -275,6 +279,23 @@ text.oninput = () => { const { value } = text; last = last.then(() => fetch("/re
 			await key("a");
 			expected += "@€{«éa";
 			await typed(page, expected);
+
+			// What is copied or cut in the page is in this browser's clipboard, from where a paste takes it.
+			const own = () => page.evaluate(() => navigator.clipboard.readText());
+			await page.evaluate(() => navigator.clipboard.writeText("mine"));
+			const shortcut = platform === "MacIntel" ? "Meta" : "Control";
+			await page.keyboard.press(`${shortcut}+a`);
+			await page.keyboard.press(`${shortcut}+c`);
+			while ((await own()) !== expected) await page.waitForTimeout(20);
+			await page.keyboard.press("End");
+			await page.keyboard.press("Control+v"); // this Chromium pastes with Ctrl, whatever it says it runs on
+			expected += expected;
+			await typed(page, expected);
+			await page.keyboard.press(`${shortcut}+a`);
+			await page.keyboard.press(`${shortcut}+x`);
+			await typed(page, "");
+			while ((await own()) !== expected) await page.waitForTimeout(20);
+			expected = "";
 			assert.equal(await page.getByRole("alert").count(), 0);
 		}
 		assert.deepEqual(server.errors, []);

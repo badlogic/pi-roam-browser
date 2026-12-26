@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- What you copy or cut in the page with Cmd or Ctrl+C and X goes to your own clipboard, as text. A page can't write there by itself.
+
 ### Changed
 
 - Everyone who may message a session (Participant and above) can use its browser, not only the owner of a session shared with nobody.

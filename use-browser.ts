@@ -82,7 +82,7 @@ export function useBrowser(run: Run) {
 	const queue = useRef(Promise.resolve());
 	const waiting = useRef<{ command: Command }>(undefined);
 	const scrolls = useRef(new Set<Promise<void>>());
-	function act(command: Command, done?: (reply: Reply) => void) {
+	function act(command: Command, done?: (reply: Reply) => void, failed?: () => void) {
 		// Coalesce consecutive moves, and consecutive scrolls at one place, behind a slow round trip, never across a
 		// click or key.
 		const moving = command.action === "mouse" && command.event === "move";
@@ -104,6 +104,7 @@ export function useBrowser(run: Run) {
 				done?.(reply);
 			} catch (reason) {
 				setError(String(reason));
+				failed?.();
 			}
 		}
 		queue.current = queue.current.then(async () => {

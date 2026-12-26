@@ -47,6 +47,11 @@ export function keyReader(apple: boolean) {
 	};
 }
 
+/** Whether a person who presses `chord` copies or cuts, and means their own clipboard. */
+export function copies(chord: string): boolean {
+	return /^(Command|Control|Meta)\+[cx]$/i.test(chord);
+}
+
 // What a Mac's editing keys are on Linux and Windows.
 const elsewhere: Record<string, string> = {
 	"Command+ArrowLeft": "Home",

@@ -99,5 +99,7 @@ export type Reply = {
 	result?: unknown;
 	annotation?: Annotation;
 	screenshot?: string;
+	/** What the page copied or cut at the person's own key press. */
+	copied?: string;
 	installation?: string;
 };
