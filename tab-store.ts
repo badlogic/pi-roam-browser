@@ -46,6 +46,34 @@ export class TabStore {
 		this.timer.unref?.();
 	}
 
+	/** Forgets every tab of session `session`'s conversations, and its browsers. */
+	dropSession(session: string) {
+		for (const key of Object.keys(this.data)) {
+			if (key === session || key.startsWith(`${session}@`)) {
+				delete this.data[key];
+				continue;
+			}
+			const conversations = this.data[key]!;
+			for (const conversation of Object.keys(conversations))
+				if (conversation.startsWith(`${session}:`)) delete conversations[conversation];
+		}
+		const text = JSON.stringify(this.data);
+		if (text === this.text) return;
+		this.text = text;
+		// Written at once: the session is gone, nothing may bring its tabs back.
+		clearTimeout(this.timer);
+		this.timer = undefined;
+		try {
+			mkdirSync(dirname(this.file), { recursive: true });
+			writeFileSync(this.file, this.text);
+		} catch {}
+	}
+
+	/** The browsers (`project` keys: a session, or `session@machine`) that kept tabs. */
+	keys(): string[] {
+		return Object.keys(this.data);
+	}
+
 	flush() {
 		if (!this.timer) return;
 		clearTimeout(this.timer);

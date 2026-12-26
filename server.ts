@@ -2,16 +2,22 @@ import { join } from "node:path";
 import {
 	allow,
 	BACKGROUND_CONTEXT,
+	type Ctx,
 	contribute,
 	defineFacet,
 	deny,
 	invalid,
 	isChordError,
+	type PiRoamPrincipal,
+	type ThingId,
+	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { switchesValue } from "@earendil-works/pi-roam/v1/harness";
+import * as roamServer from "@earendil-works/pi-roam/v1/server";
 import { callerOfPrincipal, givesTo, ServerRuntime, Things } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections, reachMachine } from "@earendil-works/pi-roam/v1/server/environments";
 import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { chromium } from "playwright";
 import { browserScope } from "./access.ts";
 import { BROWSER_SWITCHES, Browser, BrowserToolsKind } from "./contract.ts";
@@ -20,6 +26,18 @@ import { Installer } from "./installer.ts";
 import { messages } from "./messages.ts";
 import { browserPlugin } from "./plugin.ts";
 import type { Reply } from "./protocol.ts";
+
+/** A workspace change as Pi Roam's `WorkspaceChanges` tells it. */
+type WorkspaceChange = {
+	readonly change: "archived" | "restored" | "removed";
+	readonly top: WorkspaceId;
+	readonly workspaces: readonly { readonly workspace: WorkspaceId; readonly kind: string }[];
+};
+/**
+ * Pi Roam's registry of workspace change handlers (Pi Roam after 1.12.0), where the running Pi has it: under a release
+ * without it, profiles stay until removed by hand. Read by name, so that the plugin builds against that release too.
+ */
+const WorkspaceChanges = (roamServer as unknown as Record<string, unknown>).WorkspaceChanges;
 
 // Version 2 added the `profile` switch: a value of version 1 (switches off then) stays as it was.
 const switches = browserPlugin.thingValue(BrowserToolsKind, "switches", {
@@ -54,6 +72,47 @@ export default defineFacet((host) => {
 				await opened.close();
 			},
 		);
+		// A session archived or removed: its browsers stop and its profiles go, here and on the machines that held one.
+		// Contributed before the catch-up reads, so a session going meanwhile is the handler's.
+		const keep = self.registry(MachineConnections);
+		const forget = async (sessions: readonly WorkspaceId[], ctx: Ctx<PiRoamPrincipal>) => {
+			// Not open yet (the plugin is starting): the change comes again after a moment.
+			if (!engine) throw new Error("Browser is not ready");
+			const things = await ctx.get(Things, {});
+			const pi = await things.pi({}, ctx);
+			const removeRemote = async (machine: string, names: string[]) => {
+				const host = await reachMachine(things, keep.value, pi, machine as ThingId, ctx);
+				if (!host) throw new Error(`machine ${machine} can't be reached`);
+				const folders = names.map((name) => `${host.home}/.pi-roam-browser/${name}`);
+				const result = await host.env.exec(["rm", "-rf", ...folders], undefined, ctx);
+				if (!result.ok || result.value.exitCode !== 0) throw new Error(`the profile on ${machine} stays`);
+			};
+			for (const session of sessions) await engine.forget(session, removeRemote);
+		};
+		if (!WorkspaceChanges) return;
+		(self.contribute as (registry: unknown, value: unknown) => void)(WorkspaceChanges, {
+			owner: browserPlugin.name,
+			changed: async ({ change, workspaces }: WorkspaceChange, ctx: Ctx<PiRoamPrincipal>) => {
+				// Each session's own browser: archived (Mario: a profile goes with its session) or removed, never restored.
+				if (change === "restored") return;
+				const sessions = workspaces
+					.filter(({ kind }) => kind === SessionWorkspace.name)
+					.map(({ workspace }) => workspace);
+				if (sessions.length) await forget(sessions, ctx);
+			},
+		});
+		// What went while the plugin was off: once at each start, after the handler is in.
+		self.onLive(async (ctx) => {
+			if (!engine) throw new Error("Browser is not ready");
+			const held = (await engine.sessions()) as WorkspaceId[];
+			if (!held.length) return;
+			const standing = await (await ctx.get(Things, {})).archivedOf({ workspaces: held }, ctx);
+			const live = new Set(standing.filter(({ archived }) => !archived).map(({ workspace }) => workspace));
+			await forget(
+				held.filter((session) => !live.has(session)),
+				ctx,
+			);
+		});
 	});
 	host.serve(
 		Browser,

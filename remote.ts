@@ -5,6 +5,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { posix } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/pi-roam/v1";
 import { NodeExecutionEnv, openProcess, RemoteExecutionEnv } from "@earendil-works/pi-roam/v1/server";
 import type { MachineHost } from "@earendil-works/pi-roam/v1/server/environments";
 import type { BrowserContext, chromium } from "playwright";
@@ -54,10 +55,17 @@ export async function launchRemote(
 	reach: () => Promise<MachineHost>,
 	profile: string,
 	scale = 1,
+	legacy?: string,
 ): Promise<BrowserContext> {
 	const host = await reach();
 	if (host.platform !== "posix") throw new Error("The browser runs Chrome only on a Mac or Linux machine for now.");
 	const dataDir = posix.join(host.home, ".pi-roam-browser", profile);
+	// A profile named the earlier way (by a hash) takes the session's name.
+	if (legacy) {
+		const old = posix.join(host.home, ".pi-roam-browser", legacy);
+		const move = '[ -d "$1" ] && [ ! -e "$2" ] && mv "$1" "$2"; true';
+		await host.env.exec(["/bin/sh", "-c", move, "sh", old, dataDir], undefined, BACKGROUND_CONTEXT).catch(() => {});
+	}
 	const args = [
 		// Binary: a frame's bytes cross the machine's connection as they are, not as base64 inside JSON.
 		"--remote-debugging-pipe=cbor",

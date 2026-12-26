@@ -1,10 +1,13 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/pi-roam/v1";
 import type { MachineHost } from "@earendil-works/pi-roam/v1/server/environments";
 import type { BrowserContext, CDPSession, chromium, Frame, Page } from "playwright";
 import { diagnostics, pageAction } from "./browser-page.ts";
+import { ProfileIndex } from "./profiles.ts";
 import type { BrowserState, Command, Point, Reply, Scope, Viewport } from "./protocol.ts";
 import { launchRemote } from "./remote.ts";
 import { TabStore } from "./tab-store.ts";
@@ -14,6 +17,8 @@ import { CAPTURE_ARGS, Capturer, packChunks, TabVideo } from "./video.ts";
 // Before a pane connects, agent-only tabs still need a deterministic viewport.
 const viewport = { width: 1280, height: 800 };
 const idleTimeout = 30 * 60 * 1000;
+/** A session's id, which names its profile folder. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 // Copies what sign-ins need from the machine's default Chrome profile (macOS or Linux) into profile folder $1 ($2 =
 // use), or removes that folder ($2 = remove). It only reads the original: databases through sqlite3's backup where it
@@ -585,10 +590,12 @@ export class BrowserEngine {
 	private chromium: typeof chromium;
 	private idleMs: number;
 	private tabs: TabStore;
+	private index: ProfileIndex;
 	private scales = new Map<string, number>();
 	constructor(root: string, browser: typeof chromium, idleMs = idleTimeout) {
 		this.root = root;
 		this.tabs = new TabStore(join(root, "tabs.json"));
+		this.index = new ProfileIndex(join(root, "machines.json"));
 		this.chromium = browser;
 		this.idleMs = idleMs;
 	}
@@ -603,11 +610,16 @@ export class BrowserEngine {
 		// The device pixel ratio of the panes, for Chrome when it starts.
 		if (command.action === "state" && command.dpr)
 			this.scales.set(key, Math.min(2, Math.max(1, Math.round(command.dpr * 2) / 2)));
-		const name = createHash("sha256").update(scope.project).digest("hex");
+		// A session's profile is named by its id (a UUID); one named by its hash (earlier) is renamed.
+		const name = scope.project;
+		const legacy = createHash("sha256").update(scope.project).digest("hex");
+		if (remote) this.index.add(scope.project, remote.machine);
 		const launch = remote
-			? () => launchRemote(this.chromium, remote.reach, name, scale(key))
-			: () =>
-					this.chromium.launchPersistentContext(join(this.root, name), {
+			? () => launchRemote(this.chromium, remote.reach, name, scale(key), legacy)
+			: async () => {
+					if (existsSync(join(this.root, legacy)) && !existsSync(join(this.root, name)))
+						await rename(join(this.root, legacy), join(this.root, name)).catch(() => {});
+					return this.chromium.launchPersistentContext(join(this.root, name), {
 						channel: "chromium",
 						chromiumSandbox: true,
 						// No emulated viewport: a tab's window is its size (`Tab.resize`), so its capture is what the page shows.
@@ -619,6 +631,7 @@ export class BrowserEngine {
 							...(scale(key) !== 1 ? [`--force-device-scale-factor=${scale(key)}`] : []),
 						],
 					});
+				};
 		let project = this.projects.get(key);
 		if (!project) {
 			project = new Project(launch, this.idleMs, { tabs: this.tabs, key });
@@ -642,7 +655,7 @@ export class BrowserEngine {
 		const running = this.projects.get(key);
 		this.projects.delete(key);
 		await running?.close();
-		const name = createHash("sha256").update(scope.project).digest("hex");
+		const name = scope.project;
 		if (!remote) {
 			const target = join(this.root, name);
 			return await new Promise((resolve, reject) =>
@@ -665,6 +678,37 @@ export class BrowserEngine {
 		if (!result.ok) throw new Error(String(result.error));
 		if (result.value.exitCode !== 0) throw new Error(output.trim() || `exit ${result.value.exitCode}`);
 		return output.trim();
+	}
+
+	/**
+	 * Session `session` was archived or removed: its browsers stop, and its profiles go, here and (through
+	 * `removeRemote`, which removes the named folders in `~/.pi-roam-browser` on a machine) on every machine that held
+	 * one. A machine that can't be reached now keeps its turn for the next catch-up. Safe to repeat.
+	 */
+	async forget(session: string, removeRemote: (machine: string, names: string[]) => Promise<void>) {
+		for (const [key, project] of [...this.projects]) {
+			if (key !== session && !key.startsWith(`${session}@`)) continue;
+			this.projects.delete(key);
+			await project.close().catch(() => {});
+		}
+		const legacy = createHash("sha256").update(session).digest("hex");
+		for (const name of [session, legacy]) await rm(join(this.root, name), { recursive: true, force: true });
+		this.tabs.dropSession(session);
+		for (const machine of this.index.machines(session)) {
+			try {
+				await removeRemote(machine, [session, legacy]);
+				this.index.drop(session, machine);
+			} catch {
+				// Kept: the next catch-up tries that machine again.
+			}
+		}
+	}
+
+	/** The sessions this engine may hold anything of: profiles here, on other machines, and kept tabs. */
+	async sessions(): Promise<string[]> {
+		const named = (await readdir(this.root).catch(() => [] as string[])).filter((name) => UUID.test(name));
+		const kept = this.tabs.keys().map((key) => key.split("@")[0]!);
+		return [...new Set([...named, ...this.index.sessions(), ...kept])];
 	}
 
 	async close() {

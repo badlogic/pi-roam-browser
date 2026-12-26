@@ -8,6 +8,7 @@
 - Every tab reaches the pane as VP9 video (WebCodecs): at 1x while the page moves, sharp at the screen's density once it is still; it stops when no pane watches.
 - Each session has its own browser profile and Chrome; each conversation's tabs come back after a restart or an update.
 - `profile` (Admin only) copies the machine's default Chrome profile into the session's browser, or removes the copy.
+- A session's browser profiles and tabs are deleted when the session is archived or removed (Pi Roam's `WorkspaceChanges`; needs a Pi Roam that has it), also for sessions that went while the plugin was off.
 - With several panes on one tab, the last one to resize or open sets the page's size; the others show it letterboxed.
 
 - What you copy or cut in the page with Cmd or Ctrl+C and X goes to your own clipboard, as text. A page can't write there by itself, and Pi can't paste it.
