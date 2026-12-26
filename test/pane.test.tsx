@@ -31,12 +31,17 @@ async function render() {
 	const commands: Command[] = [];
 	const batches: { notes: Annotation[]; message: string }[] = [];
 	const state = { ...initial };
+	const served = new Map<string, number>();
 	const copied: { text?: string; fails?: boolean; hangs?: boolean } = {};
 	/** While set, what is typed in the first tab gets no answer, as from a page that hangs. */
 	const hanging: { until?: Promise<void> } = {};
 	async function run(command: Command): Promise<Reply> {
-		if (command.action === "state")
-			return { state: { ...state, frame: command.since === state.revision ? undefined : state.frame } };
+		if (command.action === "state") {
+			if (command.since !== undefined && served.get(state.active) === state.revision)
+				return { state: { ...state, frame: undefined } };
+			if (state.frame) served.set(state.active, state.revision);
+			return { state: { ...state } };
+		}
 		// What is done in a tab names it. Told below only where that is not the first one.
 		const { tab = "none", ...rest } = command as { tab?: string };
 		const inTab = /^(mouse|scroll|key|type|paste|annotate|inspect|back|forward|reload|navigate)$/.test(
@@ -619,6 +624,24 @@ it("keeps frames and diagnostics tied to their tab when switching", async () => 
 	await page.screen.findByText("Waiting for page…");
 	assert.equal(page.screen.queryByText("entry: console"), null);
 	assert.equal(page.screen.queryByAltText("Browser page"), null);
+});
+
+it("replays a static frame after returning to a tab with only metadata", async () => {
+	const { state, surface } = await render();
+	state.tabs = [...state.tabs, { id: "2", title: "Other", url: "https://example.com" }];
+	state.active = "2";
+	state.revision = 8;
+	await waitFor(() => assert.ok(!surface.isConnected));
+	await page.screen.findByAltText("Browser page");
+
+	state.active = "1";
+	state.revision = initial.revision;
+	state.frame = undefined;
+	await page.screen.findByText("Waiting for page…");
+	state.frame = initial.frame;
+	state.control = "idle";
+	await page.screen.findByText("You and Pi share this browser");
+	assert.ok(page.screen.queryByAltText("Browser page"));
 });
 
 it("uses the project path and selector for upload and download", async () => {
