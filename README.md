@@ -2,9 +2,12 @@
 
 Open a real Chromium tab beside your Pi Roam conversation. Ask Pi to try a workflow, use the page yourself at the same time, then point to the exact element you want changed.
 
-![In Pi Roam, a reviewer pins a comment to the Explore button, sends it to Pi, and sees the button change to View route.](docs/demo.gif)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/together-still.png">
+  <img src="docs/together.webp" alt="Pi fills in a lunch order in the browser pane while a person copies a note from the chat, pastes it into the same form and ticks two boxes. Pi reads the note, sets two lunches without meat, and the person places the order.">
+</picture>
 
-*The demo uses a local example page and a scripted agent.*
+*The plugin is real; the page is a local example and the agent's answers are scripted.*
 
 This is a fork of [Roland Kakonyi's plugin](https://github.com/rolandkakonyi/pi-roam-browser). It adds touch, use by you and Pi at the same time, shared sessions and a faster stream. It keeps the plugin's name, so install one or the other.
 
@@ -33,6 +36,10 @@ Pi's browser tools open the pane without moving focus out of chat. You can also 
 - **Give feedback.** Select **Annotate**, click an element or drag over a region, and save a comment. Edit or remove numbered comments before **Send to Pi**. Send drafts before closing the pane or switching conversations.
 - **Inspect the page.** Open **Developer tools** for console messages, errors, network summaries or element inspection. Refresh to see new entries. Network summaries include URLs, not response bodies.
 - **Transfer files.** Enter a Playwright selector and a project-relative path. Upload a regular file or save a download to a new file in an existing directory inside the working folder.
+
+![In Pi Roam, a reviewer pins a comment to the Explore button, sends it to Pi, and sees the button change to View route.](docs/demo.gif)
+
+*The demo uses a local example page and a scripted agent.*
 
 ### Test a responsive layout
 
