@@ -1,17 +1,24 @@
-import type { ElementHandle, Frame, Page } from "playwright";
+import type { JSHandle, Page } from "playwright";
 
-/** The frame the keyboard types into. */
-export async function focusedFrame(page: Page): Promise<Frame> {
+/**
+ * Hands `use` the element the keyboard types into, in whichever frame, or that frame's document. What is evaluated with
+ * it fails once its document is gone, so it never lands in the next one.
+ */
+export async function atFocus<T>(page: Page, use: (focused: JSHandle<Node>) => Promise<T>): Promise<T> {
 	let frame = page.mainFrame();
 	for (;;) {
-		const focused = await frame.evaluateHandle(() => {
+		const focused = await frame.evaluateHandle((): Node => {
 			let element = document.activeElement;
 			while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
-			return element;
+			return element ?? document;
 		});
-		const inner = await (focused.asElement() as ElementHandle | null)?.contentFrame();
-		if (!inner) return frame;
-		frame = inner;
+		try {
+			const inner = await focused.asElement()?.contentFrame();
+			if (!inner) return await use(focused);
+			frame = inner;
+		} finally {
+			await focused.dispose().catch(() => {});
+		}
 	}
 }
 
@@ -42,16 +49,22 @@ function listen() {
 	};
 }
 
-/** Presses a key that copies or cuts, and answers the text the page put into its clipboard for it, if any. */
-export async function copiedBy(page: Page, press: () => Promise<void>): Promise<string | undefined> {
-	// The key works also where the page can't be asked: it is just closing or loading.
-	const listening = await focusedFrame(page)
-		.then((frame) => frame.evaluateHandle(listen))
-		.catch(() => undefined);
-	const stop = () => listening?.evaluate((page) => page.stop()).catch(() => undefined);
-	await press().catch(async (error) => {
-		await stop();
-		throw error;
+/**
+ * Presses a key that copies or cuts, once `check` found this is still the page the person meant. Answers the text the
+ * page put into its clipboard for it, if any.
+ */
+export function copiedBy(page: Page, check: () => void, press: () => Promise<void>): Promise<string | undefined> {
+	return atFocus(page, async (focused) => {
+		const listening = await focused.evaluateHandle(listen);
+		// The key may have closed the page or left it: then nothing was copied.
+		const stop = () => listening.evaluate((page) => page.stop()).catch(() => "");
+		try {
+			check();
+			await press();
+			return (await stop()) || undefined;
+		} finally {
+			await stop();
+			await listening.dispose().catch(() => {});
+		}
 	});
-	return (await stop()) || undefined;
 }

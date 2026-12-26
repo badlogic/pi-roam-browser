@@ -20,6 +20,7 @@ const url = "http://localhost:3000/";
 const initial: BrowserState = {
 	tabs: [{ id: "1", title: "Example", url }],
 	active: "1",
+	document: "first",
 	fitPane: true,
 	viewport,
 	control: "agent",
@@ -31,7 +32,7 @@ async function render() {
 	const commands: Command[] = [];
 	const batches: { notes: Annotation[]; message: string }[] = [];
 	const state = { ...initial };
-	const copied: { text?: string } = {};
+	const copied: { text?: string; fails?: boolean } = {};
 	async function run(command: Command): Promise<Reply> {
 		if (command.action === "state")
 			return { state: { ...state, frame: command.since === state.revision ? undefined : state.frame } };
@@ -48,6 +49,7 @@ async function render() {
 				state.viewport = { width: command.width, height: command.height };
 				break;
 			case "key":
+				if (copied.fails) throw new Error("The page isn't answering");
 				return { copied: copied.text };
 			case "diagnostics":
 				return { result: [`entry: ${command.panel}`] };
@@ -157,6 +159,32 @@ it("a copy or cut key writes what the page copied into the person's clipboard, o
 	press("x");
 	assert.match((await page.screen.findByRole("alert")).textContent!, /didn't let it into your own clipboard/);
 	assert.equal(own.clipboard, "first");
+});
+
+it("a paste right after a copy waits for the copied text, and is refused where the copy failed", async () => {
+	const { commands, copied } = await render();
+	const field = page.screen.getByLabelText("Type into the page");
+	const both = (own: string) => {
+		fireEvent.keyDown(field, { key: "c", ctrlKey: true });
+		fireEvent.paste(field, { clipboardData: { getData: () => own, files: [] } });
+		fireEvent.keyDown(field, { key: "x" });
+	};
+	const at = { tab: "1", document: "first" };
+	const copy = { action: "key", key: "Control+c", at };
+	const typed = { action: "type", text: "x" };
+	copied.text = "just copied";
+	both("an earlier secret");
+	await waitFor(() => assert.equal(commands.length, 3));
+	assert.deepEqual(commands.splice(0), [copy, { action: "paste", at, text: "just copied" }, typed]);
+	copied.text = undefined;
+	both("my own");
+	await waitFor(() => assert.equal(commands.length, 3));
+	assert.deepEqual(commands.splice(0), [copy, { action: "paste", at, text: "my own" }, typed], "nothing was copied");
+	copied.fails = true;
+	both("an earlier secret");
+	await page.screen.findByText(/^Nothing was pasted, because the copy/);
+	await waitFor(() => assert.equal(commands.length, 2));
+	assert.deepEqual(commands, [copy, typed]);
 });
 
 it("a paste is one command, in order with the typing after it, and says so where the text is too long", async () => {

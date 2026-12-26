@@ -37,10 +37,11 @@ export function keyReader(apple: boolean) {
 		const afterDead = dead;
 		dead = key === "Dead";
 		if (unnamed.has(key)) return;
-		if ((metaKey || ctrlKey) && key.toLowerCase() === "v") return; // paste delivers the text
+		// A paste delivers the text of this person's clipboard. The remote browser's own is everyone's in the project.
+		if (((metaKey || ctrlKey) && key.toLowerCase() === "v") || (shiftKey && key === "Insert")) return;
 		if (apple && metaKey && ctrlKey && key === " ") return; // the emoji picker
 		if (!named.test(key) && types(press, apple)) return afterDead ? undefined : { action: "type", text: key };
-		// A Mac's own names: what they do depends on the system the remote browser runs on (`systemKeys`).
+		// A Mac's own names: what they do depends on the system the remote browser runs on (`systemKey`).
 		const [meta, alt] = apple ? ["Command", "Option"] : ["Meta", "Alt"];
 		const chord = [ctrlKey && "Control", metaKey && meta, altKey && alt, shiftKey && "Shift", key];
 		return { action: "key", key: chord.filter(Boolean).join("+") };
@@ -49,7 +50,7 @@ export function keyReader(apple: boolean) {
 
 /** Whether a person who presses `chord` copies or cuts, and means their own clipboard. */
 export function copies(chord: string): boolean {
-	return /^(Command|Control|Meta)\+[cx]$/i.test(chord);
+	return /^((Command|Control|Meta)\+([cx]|Insert)|Shift\+Delete)$/i.test(chord);
 }
 
 // What a Mac's editing keys are on Linux and Windows.

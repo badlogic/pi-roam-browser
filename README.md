@@ -28,6 +28,7 @@ Open a session with a working folder on **This device**, then choose **+ → Bro
 Pi's browser tools open the pane without moving focus out of chat. You can also enter an HTTP(S) URL yourself. `localhost` means the machine running Pi Roam.
 
 - **Use it together.** You and Pi work on the same page at the same time: click, type and scroll whenever you like. To keep Pi out, for example while you type a password, click **Pause Pi**: its browser tools stop across the project until you click **Resume**, also when you close the pane.
+- **Copy and paste.** Your copy, cut and paste keys work between the page and your own clipboard, and a Mac's shortcuts, such as Cmd+A or Option+Backspace, do what they do on a Mac.
 - **Use it on a phone.** Tap to click, swipe to scroll, pinch to zoom. Hold, then drag to select text or move something. Zooming only magnifies your view.
 - **Give feedback.** Select **Annotate**, click an element or drag over a region, and save a comment. Edit or remove numbered comments before **Send to Pi**. Send drafts before closing the pane or switching conversations.
 - **Inspect the page.** Open **Developer tools** for console messages, errors, network summaries or element inspection. Refresh to see new entries. Network summaries include URLs, not response bodies.
@@ -48,7 +49,8 @@ Drag the divider to change the page's actual viewport. Click the dimensions for 
 - **One page, one size.** Everyone watching a conversation's tab sees the same page. With **Fit pane**, it takes the size of the pane opened or resized last.
 - **No phone keyboard on the page.** The page is a picture, so tapping one of its text fields doesn't open the keyboard. The address bar works. Ask Pi to fill in the field, or use a hardware keyboard.
 - **Copying takes the keyboard, and copies text only.** What you copy or cut with Cmd or Ctrl+C and X goes to your own clipboard, without pictures or formatting. A page's own **Copy** button doesn't reach it. Your browser may refuse, for example where Pi Roam isn't on HTTPS; the pane then says so.
-- **Pasting takes text or one picture.** Up to 300,000 characters, or a PNG or JPEG for pages that accept pasted pictures; one over 1 MB goes in as a JPEG. The page gets a normal paste event, but one made by a script (`isTrusted` is false).
+- **Pasting takes text or one picture.** Up to 300,000 characters, or a PNG or JPEG for pages that accept pasted pictures; one over 1 MB goes in as a JPEG. The page gets a normal paste event, but one made by a script (`isTrusted` is false). A long text goes in line by line, which takes seconds, on the few sites whose security policy lets no script insert HTML (`trusted-types 'none'`, or a list of names).
+- **On a Mac, Ctrl+A selects everything** in a field where Chromium runs on Linux or Windows, instead of going to the start of the line. The other Ctrl keys for moving in a text don't work there either.
 - **Pictures only.** No sound, at most 30 frames a second, and text is slightly soft while the page moves.
 - **Restarts close tabs.** So do plugin updates and 30 minutes without interaction. Sign-ins and site data stay.
 

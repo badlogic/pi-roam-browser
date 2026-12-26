@@ -20,7 +20,7 @@ import { type Run, useBrowser } from "./use-browser.ts";
 type BrowserProps = { run: Run; send: (annotations: Annotation[], message: string) => Promise<void> };
 type Note = { id: number; tab: string; annotation: Annotation };
 type Tool = "annotate" | "files" | "elements" | Panel;
-type Action = (command: Command, done?: (reply: Reply) => void) => void;
+type Action = (command: Command) => Promise<Reply | undefined>;
 
 function target(value: string) {
 	if (/^(https?:\/\/|about:blank$)/i.test(value)) return value;
@@ -58,10 +58,10 @@ function Navigation({ state, act }: { state: BrowserState; act: Action }) {
 			</div>
 			<form
 				className={styles.bar}
-				onSubmit={(e) => {
+				onSubmit={async (e) => {
 					e.preventDefault();
 					const url = draft?.trim();
-					if (url) act({ action: tab ? "navigate" : "new", url: target(url) }, () => setDraft(undefined));
+					if (url && (await act({ action: tab ? "navigate" : "new", url: target(url) }))) setDraft(undefined);
 				}}
 			>
 				<button
@@ -157,12 +157,11 @@ function Files({ act }: { act: Action }) {
 		<form
 			className={styles.row}
 			onChange={() => setSuccess(false)}
-			onSubmit={(e) => {
+			onSubmit={async (e) => {
 				e.preventDefault();
 				const data = new window.FormData(e.currentTarget);
-				act({ action: direction, selector: String(data.get("selector")), path: String(data.get("path")) }, () =>
-					setSuccess(true),
-				);
+				const [selector, path] = [String(data.get("selector")), String(data.get("path"))];
+				if (await act({ action: direction, selector, path })) setSuccess(true);
 			}}
 		>
 			<select
@@ -235,44 +234,54 @@ export function BrowserPane({ run, send }: BrowserProps) {
 	const showNotes = tool === "annotate";
 	const paused = state?.control === "paused";
 	const size = state && `${state.viewport.width} × ${state.viewport.height}`;
-	function open(next?: Tool) {
+	async function open(next?: Tool) {
 		setTool(next);
 		setOutput(undefined);
 		if (next === "console" || next === "errors" || next === "network") {
-			act({ action: "diagnostics", panel: next }, (reply) =>
-				setOutput({ tab: active, tool: next, text: Array.isArray(reply.result) ? reply.result.join("\n") : "" }),
-			);
+			const reply = await act({ action: "diagnostics", panel: next });
+			if (reply)
+				setOutput({ tab: active, tool: next, text: Array.isArray(reply.result) ? reply.result.join("\n") : "" });
 		}
 	}
-	function interact(command: Command) {
+	async function interact(command: Command) {
 		if (command.action === "annotate" && (draft || sending)) return;
-		if (command.action === "paste" && command.text && command.text.length > pasteLimit) {
-			const [length, limit] = [command.text.length, pasteLimit].map((n) => n.toLocaleString("en"));
-			setError(`Nothing was pasted: the text has ${length} characters, and at most ${limit} fit in one paste.`);
-			return;
-		}
-		if (command.action === "key" && copies(command.key)) {
-			const copied = Promise.withResolvers<string | undefined>();
-			writeCopied(copied.promise).catch((reason: Error) => setError(reason.message));
-			act(
-				command,
-				(reply) => copied.resolve(reply.copied),
-				() => copied.resolve(undefined),
-			);
-			return;
-		}
-		act(command, (reply) => {
-			if (command.action === "inspect") setOutput({ tab: active, tool: "elements", text: String(reply.result) });
-			if (reply.annotation && state)
-				setDraft({ id: ++serial.current, tab: state.active, annotation: reply.annotation });
-		});
+		if (command.action === "key" && copies(command.key)) return copy(command);
+		const reply = await act(command);
+		if (reply && command.action === "inspect")
+			setOutput({ tab: active, tool: "elements", text: String(reply.result) });
+		if (reply?.annotation && state)
+			setDraft({ id: ++serial.current, tab: state.active, annotation: reply.annotation });
 	}
-	function pastePicture(file: File) {
-		const command: Extract<Command, { action: "paste" }> = { action: "paste" };
-		const ready = readPicture(file).then((picture) => {
-			command.picture = picture;
-		});
-		act(command, undefined, undefined, ready); // now, so that what is typed next comes after it
+	// The page a copy or paste is for: Pi or someone else may open another while it is on its way.
+	const at = state && { tab: state.active, document: state.document };
+	/** The copy whose text is not in the person's clipboard yet. */
+	const copying = useRef<Promise<Reply | undefined>>(undefined);
+	async function copy(command: Extract<Command, { action: "key" }>) {
+		const reply = act({ ...command, at });
+		copying.current = reply;
+		try {
+			await writeCopied(reply.then((reply) => reply?.copied));
+		} catch (reason) {
+			setError((reason as Error).message);
+		}
+		if (copying.current === reply) copying.current = undefined;
+	}
+	function paste(text: string, file?: File) {
+		const copied = copying.current;
+		if (!text && !file && !copied) return;
+		const command: Extract<Command, { action: "paste" }> = { action: "paste", at };
+		async function load() {
+			const reply = await copied;
+			if (copied && !reply) throw new Error("Nothing was pasted, because the copy just before it failed.");
+			command.text = reply?.copied ?? text;
+			const [length, limit] = [command.text.length, pasteLimit].map((n) => n.toLocaleString("en"));
+			if (command.text.length > pasteLimit)
+				throw new Error(
+					`Nothing was pasted: the text has ${length} characters, and at most ${limit} fit in one paste.`,
+				);
+			if (!command.text && file) command.picture = await readPicture(file);
+		}
+		void act(command, load()); // queued now, so that what is typed next comes after it
 	}
 	async function submit() {
 		setSending(true);
@@ -364,7 +373,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 							pendingSize={state.fitPane && !showNotes ? pendingSize : undefined}
 							mode={showNotes ? "annotate" : tool === "elements" ? "inspect" : undefined}
 							action={interact}
-							pastePicture={pastePicture}
+							paste={paste}
 						>
 							{showNotes &&
 								pins.map((note, i) => (

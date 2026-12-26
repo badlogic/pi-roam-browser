@@ -17,6 +17,7 @@
 
 - Every character of your keyboard reaches the page: what Option gives on a Mac and AltGr elsewhere (`@`, `€`, `{`), accents typed with a dead key, input methods and the emoji picker. Option and AltGr characters were taken for shortcuts, and one Chromium didn't know, such as `«`, showed an error and swallowed what was typed after it.
 - A Mac's shortcuts work in a browser that runs on Linux: Cmd+A, X and Z, Cmd or Option with the arrows and Backspace, each with Shift too.
+- What several people and Pi type or press in a page at the same time takes turns, so a shortcut of one no longer swallows a letter of another. A page that hangs says so instead of keeping everyone waiting.
 - A paste goes in at once, and one undo removes it. It was typed key by key, which took seconds for a long text, could submit a form at a line break, and never told the page that something was pasted.
 - A key or shortcut that Chromium doesn't know does nothing instead of showing an error. Pi's tools still get the error.
 - On a touch screen a swipe scrolls the page and a pinch zooms, instead of both selecting text. A tap clicks; holding, then dragging presses the mouse button.

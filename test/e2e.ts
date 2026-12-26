@@ -205,7 +205,7 @@ it("opens an agent-controlled browser beside chat, shares it, pauses Pi and stag
 	}
 });
 
-it("types @, €, { and é of a German keyboard into the page, on a Mac and with AltGr", async (t) => {
+it("types a German keyboard's characters, copies, cuts, pastes and undoes in the page, on a Mac and with AltGr", async (t) => {
 	let value = "";
 	const site = createServer(async (request, response) => {
 		if (request.url === "/report") {
@@ -288,12 +288,19 @@ text.onpaste = async ({ clipboardData: { files: [file] } }) => {
 			await typed(page, expected);
 
 			// What is copied or cut in the page is in this browser's clipboard, from where a paste takes it.
-			const own = () => page.evaluate(() => navigator.clipboard.readText());
+			const holds = async (text: string) => {
+				for (let tries = 0; ; tries++) {
+					const own = await page.evaluate(() => navigator.clipboard.readText());
+					if (own === text) return;
+					assert.ok(tries < 100, `the clipboard has ${JSON.stringify(own.slice(-60))}`);
+					await page.waitForTimeout(20);
+				}
+			};
 			await page.evaluate(() => navigator.clipboard.writeText("mine"));
 			const shortcut = platform === "MacIntel" ? "Meta" : "Control";
 			await page.keyboard.press(`${shortcut}+a`);
 			await page.keyboard.press(`${shortcut}+c`);
-			while ((await own()) !== expected) await page.waitForTimeout(20);
+			await holds(expected);
 			await page.keyboard.press("End");
 			await page.keyboard.press("Control+v"); // this Chromium pastes with Ctrl, whatever it says it runs on
 			expected += expected;
@@ -312,7 +319,7 @@ text.onpaste = async ({ clipboardData: { files: [file] } }) => {
 			await page.keyboard.press(`${shortcut}+a`);
 			await page.keyboard.press(`${shortcut}+x`);
 			await typed(page, "");
-			while ((await own()) !== expected) await page.waitForTimeout(20);
+			await holds(expected);
 			// A picture over the limit arrives as a JPEG, before what is typed after it.
 			await page.evaluate(async () => {
 				const canvas = new OffscreenCanvas(1000, 700);

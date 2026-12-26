@@ -14,13 +14,24 @@ async function fixture(t: TestContext, idle?: number) {
 	const folder = join(root, "project");
 	await mkdir(folder);
 	const engine = new BrowserEngine(join(root, "profiles"), chromium, idle);
+	const slow = Promise.withResolvers<void>();
 	const server = createServer((req, res) => {
 		if (req.url === "/file") {
 			res.writeHead(200, { "content-disposition": "attachment; filename=demo.txt" });
 			res.end("from Chromium");
 			return;
 		}
-		res.writeHead(200, { "content-type": "text/html" });
+		const policies: Record<string, string> = {
+			"/trusted": "require-trusted-types-for 'script'",
+			"/strict": "require-trusted-types-for 'script'; trusted-types 'none'",
+		};
+		const policy = policies[req.url ?? ""];
+		res.writeHead(200, { "content-type": "text/html", ...(policy && { "content-security-policy": policy }) });
+		if (req.url === "/slow") {
+			slow.resolve();
+			setTimeout(() => res.end("<title>Slow</title>"), 4000);
+			return;
+		}
 		res.end(`<!doctype html><title>Browser test</title>
 			<style>body{height:2500px}#button{display:block;color:rgb(10,20,30);width:100px;height:40px}</style>
 			<button id="button" onclick="this.textContent='Done'">Start</button>
@@ -41,7 +52,7 @@ async function fixture(t: TestContext, idle?: number) {
 	const human = (command: Command) => run(command, { agent: false });
 	const state = async (since?: number) => (await human({ action: "state", since })).state!;
 	const evaluate = async (script: string) => (await run({ action: "evaluate", script })).result;
-	return { url, run, human, evaluate, state, engine, folder, root };
+	return { url, run, human, evaluate, state, engine, folder, root, slow: slow.promise };
 }
 
 const format = (frame: Uint8Array) => (frame[0] === 0xff ? "jpeg" : "webp");
@@ -282,6 +293,142 @@ test("a paste is one step for the page and its undo, and the page may take it it
 	assert.equal(await evaluate("heard.length"), 3, "one insertion");
 	await undo();
 	assert.equal(await value(), "");
+});
+
+test("two people's keys take turns: each gets their own copy, and no shortcut swallows another's letter", async (t) => {
+	const { url, run, human, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	await evaluate(`target = document.querySelector("#lines"); target.focus();
+		for (const type of ["copy", "cut"]) target.addEventListener(type, (e) => {
+			e.preventDefault();
+			e.clipboardData.setData("text/plain", type);
+		}); undefined`);
+	for (let round = 0; round < 10; round++) {
+		const press = async (key: string) => (await human({ action: "key", key })).copied;
+		const both = await Promise.all([press("Control+c"), press("Control+x"), run({ action: "type", text: "w" })]);
+		assert.deepEqual(both.slice(0, 2), ["copy", "cut"]);
+		await Promise.all([press("Control+ArrowLeft"), human({ action: "type", text: "w" })]);
+	}
+	assert.equal(await evaluate("target.value"), "w".repeat(20));
+});
+
+test("Pi's long typing and its wait for an element let a person's keys in between", async (t) => {
+	const { url, run, human, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	const missing = assert.rejects(run({ action: "click", selector: "#missing" }), /paused/);
+	await evaluate("document.querySelector('#lines').focus()");
+	const typing = run({ action: "type", text: "a".repeat(2000) });
+	await human({ action: "type", text: "B" });
+	assert.ok(Number(await evaluate("document.querySelector('#lines').value.length")) < 1000);
+	await typing;
+	assert.match(String(await evaluate("document.querySelector('#lines').value")), /^a+Ba+$/);
+	await human({ action: "pause" });
+	await missing;
+});
+
+test("while a page is being left, others' keys go on, and a copy or paste is refused", async (t) => {
+	const { url, run, human, state, evaluate, slow } = await fixture(t);
+	await run({ action: "navigate", url });
+	const { active: tab, document } = await until(state, (s) => s.document !== "");
+	await evaluate("document.body.innerHTML = '<a href=/slow>Slow</a>'; undefined");
+	const settled: string[] = [];
+	const note = (name: string, command: Promise<unknown>) => command.finally(() => settled.push(name));
+	const click = note("click", run({ action: "click", selector: "a" }));
+	await slow;
+	const at = { tab, document };
+	const copy = note("copy", human({ action: "key", key: "Control+c", at }));
+	const refused = assert.rejects(copy, /page changed just before/);
+	await note("key", human({ action: "key", key: "ArrowDown" }));
+	assert.deepEqual(settled, ["key"]);
+	await Promise.all([click, refused]);
+	assert.equal(await evaluate("location.pathname"), "/slow");
+});
+
+test("a copy or paste is only for the document the person saw", async (t) => {
+	const { url, run, human, state, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	const field = "document.querySelector('#text')";
+	const seen = async () => {
+		const { active, document } = await until(state, (s) => s.document !== "" && s.tabs.length > 0);
+		return { tab: active, document };
+	};
+	const at = await seen();
+	const both = async (at: { tab: string; document: string }) => {
+		await evaluate(`${field}.value = "mine"; ${field}.select()`);
+		const { copied } = await human({ action: "key", key: "Control+c", at });
+		await human({ action: "paste", text: "pasted", at });
+		return [copied, await evaluate(`${field}.value`)];
+	};
+	const refused = async (at: { tab: string; document: string }) => {
+		await evaluate(`${field}.value = "kept"; ${field}.select()`);
+		const changed = /page changed just before/;
+		await assert.rejects(human({ action: "paste", text: "pasted", at }), changed);
+		await assert.rejects(human({ action: "key", key: "Control+x", at }), changed);
+		assert.equal(await evaluate(`${field}.value`), "kept");
+	};
+	await evaluate("history.pushState(null, '', '/moved')");
+	assert.deepEqual(await both(at), ["mine", "pasted"], "still the same document");
+	await human({ action: "reload" });
+	await refused(at);
+	const again = await seen();
+	assert.deepEqual(await both(again), ["mine", "pasted"]);
+	await run({ action: "new", url });
+	await refused(again);
+	await refused({ ...(await seen()), tab: again.tab });
+});
+
+test("the other keys that copy and cut answer their text too", async (t) => {
+	const { url, run, human, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	await run({ action: "fill", selector: "#text", text: "text" });
+	await evaluate("document.querySelector('#text').select()");
+	assert.equal((await human({ action: "key", key: "Control+Insert" })).copied, "text");
+	assert.equal((await human({ action: "key", key: "Shift+Delete" })).copied, "text");
+	assert.equal(await evaluate("document.querySelector('#text').value"), "");
+});
+
+test("a paste keeps its spaces and ends on a new line where line breaks are text", async (t) => {
+	const { url, run, human, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	const hosts = {
+		"plain text only": "contenteditable=plaintext-only",
+		"pre-wrap": 'contenteditable style="white-space: pre-wrap"',
+		pre: 'contenteditable style="white-space: pre"',
+	};
+	for (const [name, attributes] of Object.entries(hosts)) {
+		await evaluate(`document.body.innerHTML = '<div id=here ${attributes}></div>'; here.focus()`);
+		await human({ action: "paste", text: "a\n  b  c\n" });
+		await human({ action: "type", text: "!" });
+		assert.equal(await evaluate("here.textContent"), "a\n  b  c\n!", name);
+		await human({ action: "key", key: "Control+a" });
+		await human({ action: "type", text: "XY" });
+		await human({ action: "key", key: "ArrowLeft" });
+		await human({ action: "paste", text: "a\n" });
+		await human({ action: "type", text: "!" });
+		assert.equal(await evaluate("here.textContent"), "Xa\n!Y", `${name}, in the middle`);
+	}
+});
+
+test("a page that wants trusted HTML gets a paste in one step, line by line only where it lets nobody make any", async (t) => {
+	const { url, run, human, evaluate } = await fixture(t);
+	const text = "one\ntwo\nthree";
+	for (const [path, events] of [
+		["trusted", [text]],
+		["strict", ["one", null, "two", null, "three"]],
+	] as const) {
+		await run({ action: "navigate", url: `${url}${path}` });
+		await evaluate(`heard = []; addEventListener("input", (e) => heard.push([e.inputType, e.data]));
+			target = document.querySelector("#lines"); target.focus()`);
+		await human({ action: "paste", text });
+		assert.equal(await evaluate("target.value"), text, path);
+		assert.deepEqual(
+			await evaluate("heard"),
+			events.map((data) => ["insertFromPaste", data]),
+			path,
+		);
+		await human({ action: "key", key: "Command+z" });
+		assert.equal(await evaluate("target.value"), "", path);
+	}
 });
 
 test("a pasted picture is a file in the page's paste event", async (t) => {

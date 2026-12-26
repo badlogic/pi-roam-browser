@@ -82,31 +82,32 @@ export function useBrowser(run: Run) {
 	const queue = useRef(Promise.resolve());
 	const waiting = useRef<{ command: Command }>(undefined);
 	const scrolls = useRef(new Set<Promise<void>>());
-	function act(command: Command, done?: (reply: Reply) => void, failed?: () => void, ready?: Promise<unknown>) {
+	/** Answers the reply, or nothing where the command failed, which the pane then says, or was merged into another. */
+	function act(command: Command, ready?: Promise<unknown>): Promise<Reply | undefined> {
 		// Coalesce consecutive moves, and consecutive scrolls at one place, behind a slow round trip, never across a
 		// click or key.
 		const moving = command.action === "mouse" && command.event === "move";
 		const last = waiting.current?.command;
 		if (moving && last?.action === "mouse") {
 			waiting.current!.command = command;
-			return;
+			return Promise.resolve(undefined);
 		}
 		if (command.action === "scroll" && last?.action === "scroll" && last.x === command.x && last.y === command.y) {
 			waiting.current!.command = { ...command, dx: last.dx + command.dx, dy: last.dy + command.dy };
-			return;
+			return Promise.resolve(undefined);
 		}
 		ready?.catch(() => {}); // reported at its turn, below
+		const { promise, resolve } = Promise.withResolvers<Reply | undefined>();
 		const entry = { command };
 		waiting.current = moving || command.action === "scroll" ? entry : undefined;
 		async function send() {
 			if (waiting.current === entry) waiting.current = undefined;
 			try {
 				await ready;
-				const reply = await run(entry.command);
-				done?.(reply);
+				resolve(await run(entry.command));
 			} catch (reason) {
-				setError(String(reason));
-				failed?.();
+				setError(reason instanceof Error ? reason.message : String(reason));
+				resolve(undefined);
 			}
 		}
 		queue.current = queue.current.then(async () => {
@@ -119,6 +120,7 @@ export function useBrowser(run: Run) {
 			const sent = send().finally(() => scrolls.current.delete(sent));
 			scrolls.current.add(sent);
 		});
+		return promise;
 	}
 	return { pane, pendingSize, state, installation, installing, install, act, error, setError, connectionError };
 }

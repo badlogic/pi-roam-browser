@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type KeyPress, keyReader, systemKey } from "../keys.ts";
+import { copies, type KeyPress, keyReader, systemKey } from "../keys.ts";
 
 type Held = "ctrl" | "alt" | "meta" | "shift" | "altGraph";
 
@@ -68,6 +68,7 @@ test("modifiers, dead keys, input methods, paste and the emoji picker are left t
 		assert.equal(read("mac", key), "browser");
 	assert.equal(read("mac", "v", "meta"), "browser");
 	assert.equal(read("other", "v", "ctrl"), "browser");
+	assert.equal(read("other", "Insert", "shift"), "browser", "a paste too: the remote browser's clipboard is shared");
 	assert.equal(read("mac", " ", "ctrl", "meta"), "browser");
 	assert.equal(keyReader(true)({ ...press("e"), isComposing: true }), undefined);
 	assert.equal(keyReader(true)({ ...press("Enter"), keyCode: 229 }), undefined);
@@ -82,19 +83,17 @@ test("the character after a dead key is the browser's too, the next one is not",
 	assert.deepEqual(reads(press("e")), { action: "type", text: "e" });
 });
 
-test("a Mac's shortcuts do the same in a browser on Linux, and stay as they are on a Mac", () => {
-	const linux = (chord: string) => systemKey(chord, "linux");
-	assert.equal(linux("Command+a"), "Control+a");
-	assert.equal(linux("Command+Shift+Z"), "Control+Shift+Z");
-	assert.equal(linux("Command+ArrowLeft"), "Home");
-	assert.equal(linux("Command+Shift+ArrowRight"), "Shift+End");
-	assert.equal(linux("Command+Shift+ArrowUp"), "Shift+Control+Home");
-	assert.equal(linux("Command+Backspace"), "Meta+Backspace");
-	assert.equal(linux("Option+ArrowLeft"), "Control+ArrowLeft");
-	assert.equal(linux("Option+Shift+ArrowRight"), "Shift+Control+ArrowRight");
-	assert.equal(linux("Option+Backspace"), "Control+Backspace");
-	assert.equal(linux("Option+Shift+Delete"), "Control+Delete");
-	for (const chord of ["Enter", "Meta+a", "Alt+ArrowLeft", "Control+a"]) assert.equal(linux(chord), chord);
+test("a Mac's shortcuts stay as they are in a browser on a Mac, and other devices' everywhere", () => {
+	// What they become on Linux, test/engine.test.ts tries in Chromium.
 	assert.equal(systemKey("Command+Shift+z", "darwin"), "Meta+Shift+z");
 	assert.equal(systemKey("Option+ArrowLeft", "darwin"), "Alt+ArrowLeft");
+	for (const chord of ["Enter", "Meta+a", "Alt+ArrowLeft", "Control+a"])
+		for (const platform of ["linux", "darwin"] as const) assert.equal(systemKey(chord, platform), chord);
+});
+
+test("every key that copies or cuts means the person's own clipboard", () => {
+	for (const chord of ["Command+c", "Command+x", "Control+c", "Control+X", "Control+Insert", "Shift+Delete"])
+		assert.equal(copies(chord), true, chord);
+	for (const chord of ["c", "Alt+c", "Control+a", "Control+Shift+c", "Insert", "Shift+Insert", "Delete"])
+		assert.equal(copies(chord), false, chord);
 });

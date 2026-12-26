@@ -12,7 +12,7 @@ type ScreenProps = {
 	/** Whether the mouse hovers on the page: not while Pi acts there, whose own hovering it would undo. */
 	hover: boolean;
 	action: (command: Command) => void;
-	pastePicture: (file: File) => void;
+	paste: (text: string, picture?: File) => void;
 	children: ReactNode;
 };
 
@@ -29,7 +29,7 @@ export function bounds(region: Region, viewport: Viewport) {
 	};
 }
 
-export function Screen({ frame, viewport, pendingSize, mode, hover, action, pastePicture, children }: ScreenProps) {
+export function Screen({ frame, viewport, pendingSize, mode, hover, action, paste, children }: ScreenProps) {
 	const stage = useRef<HTMLDivElement>(null);
 	const surface = useRef<HTMLDivElement>(null);
 	const field = useRef<HTMLTextAreaElement>(null);
@@ -143,8 +143,7 @@ export function Screen({ frame, viewport, pendingSize, mode, hover, action, past
 						e.preventDefault();
 						const text = e.clipboardData.getData("text/plain");
 						const picture = [...e.clipboardData.files].find(({ type }) => /^image\/(png|jpeg)$/.test(type));
-						if (text) action({ action: "paste", text });
-						else if (picture) pastePicture(picture);
+						paste(text, picture);
 					}}
 				>
 					<textarea
@@ -159,7 +158,8 @@ export function Screen({ frame, viewport, pendingSize, mode, hover, action, past
 						spellCheck={false}
 						readOnly={mode !== undefined}
 						onFocus={(e) => {
-							// Shows the focus only where the keyboard moved it here. Neither case: the window got it back.
+							// A text field with the focus always matches :focus-visible, also after a click. So this marks it
+							// itself where Tab came here from another element. Without either, the window got its focus back.
 							if (start.current || e.relatedTarget)
 								e.currentTarget.toggleAttribute("data-tabbed", !start.current);
 						}}

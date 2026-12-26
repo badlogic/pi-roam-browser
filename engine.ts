@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { BrowserContext, CDPSession, chromium, Page } from "playwright";
 import { diagnostics, pageAction } from "./browser-page.ts";
 import type { BrowserState, Command, Point, Reply, Scope, Viewport } from "./protocol.ts";
+import { Turns } from "./turns.ts";
 
 // Before a pane connects, agent-only tabs still need a deterministic viewport.
 const viewport = { width: 1280, height: 800 };
@@ -29,6 +30,9 @@ class Tab {
 	readonly id = randomUUID();
 	readonly page: Page;
 	readonly logs: ReturnType<typeof diagnostics>;
+	readonly turns = new Turns();
+	/** Names the page's document while a pane watches: another with each load, not where a page only changes its address. */
+	document = "";
 	session?: Promise<CDPSession>;
 	timer?: NodeJS.Timeout;
 	frame?: Uint8Array<ArrayBuffer>;
@@ -145,6 +149,11 @@ class Tab {
 				void this.sharpen(session);
 			}
 		});
+		session.on("Page.frameNavigated", ({ frame }) => {
+			if (!frame.parentId) this.document = frame.loaderId;
+		});
+		await session.send("Page.enable");
+		this.document = (await session.send("Page.getFrameTree")).frameTree.frame.loaderId;
 		await session.send("Page.startScreencast", { format: "jpeg", quality: movingQuality });
 		return session;
 	}
@@ -294,6 +303,7 @@ class Project {
 		return {
 			tabs: group.tabs.map((tab) => ({ id: tab.id, title: tab.title, url: tab.page.url() })),
 			active: active?.id ?? "",
+			document: active?.document ?? "",
 			fitPane: active?.fitPane ?? true,
 			viewport: active?.page.viewportSize() ?? viewport,
 			control: this.access.signal.aborted ? "paused" : group.agents ? "agent" : "idle",
@@ -385,7 +395,19 @@ class Project {
 			tab.fitPane = false;
 			return { result: tab.page.viewportSize() };
 		}
-		return pageAction(tab.page, command, scope, signal);
+		const at = "at" in command ? command.at : undefined;
+		const changed = "The page changed just before, so nothing was copied or pasted.";
+		function check() {
+			if (at && (group.active?.id !== at.tab || tab?.document !== at.document)) throw new Error(changed);
+		}
+		try {
+			return await pageAction(tab, command, scope, check, signal);
+		} catch (error) {
+			// The page's own answer can come before the news of its successor.
+			if (at && String(error).includes("context was destroyed")) throw new Error(changed);
+			check();
+			throw error;
+		}
 	}
 }
 

@@ -7,6 +7,7 @@ import { copiedBy } from "./copied.ts";
 import { copies, systemKey } from "./keys.ts";
 import { pasteInto } from "./pasted.ts";
 import type { Command, Panel, Point, Region, Reply, Scope } from "./protocol.ts";
+import type { Turns } from "./turns.ts";
 
 // Track requests from their start, not just their response: a request made during
 // a pause can complete after the agent has been allowed back in.
@@ -143,12 +144,40 @@ async function pressKey(page: Page, key: string, agent: boolean) {
 	}
 }
 
+// A click also waits for the page it leads to, and either may wait for its element. The others wait this long at most.
+const inputMs = 1000;
+const typedAtOnce = 50;
+
+/** Does `command` in `page`, its input in turn. `check` throws where that is no longer the page a person meant. */
 export async function pageAction(
-	page: Page,
+	{ page, turns }: { page: Page; turns: Turns },
 	command: Command,
 	{ folder, agent }: Scope,
+	check: () => void,
 	signal?: AbortSignal,
 ): Promise<Reply> {
+	function input<T>(act: (keep: () => void) => Promise<T>, most?: number) {
+		return turns.take((keep) => {
+			signal?.throwIfAborted();
+			return act(keep);
+		}, most);
+	}
+	/** Input that first asks the page something, which Chromium leaves unanswered while it loads another. */
+	function asking<T>(act: (check: () => void) => Promise<T>) {
+		return input(
+			(keep) =>
+				act(() => {
+					keep();
+					check();
+				}),
+			inputMs,
+		);
+	}
+	async function click(selector: string) {
+		const target = page.locator(selector);
+		await target.click({ trial: true, signal });
+		await input(() => target.click({ signal }), inputMs);
+	}
 	const navigation = { waitUntil: "domcontentloaded", signal } as const;
 	switch (command.action) {
 		case "new":
@@ -170,38 +199,48 @@ export async function pageAction(
 			await page.reload(navigation);
 			break;
 		case "click":
-			await page.locator(command.selector).click({ signal });
+			await click(command.selector);
 			break;
-		case "fill":
-			await page.locator(command.selector).fill(command.text, { signal });
+		case "fill": {
+			const field = page.locator(command.selector);
+			await (await field.elementHandle({ signal }))?.waitForElementState("editable", { signal });
+			await input(() => field.fill(command.text, { signal }), inputMs);
 			break;
-		case "type":
-			await page.keyboard.type(command.text);
+		}
+		case "type": {
+			// A long text takes its time, so others get their turn in between.
+			const text = [...command.text];
+			for (let at = 0; at < text.length; at += typedAtOnce)
+				await input(() => page.keyboard.type(text.slice(at, at + typedAtOnce).join("")));
 			break;
+		}
 		case "paste":
-			await pasteInto(page, command.text, command.picture);
+			if (command.text || command.picture)
+				await asking((check) => pasteInto(page, check, command.text, command.picture));
 			break;
 		case "key": {
 			const press = () => pressKey(page, systemKey(command.key, process.platform), agent);
-			if (!agent && copies(command.key)) return { copied: await copiedBy(page, press) };
-			await press();
+			if (agent || !copies(command.key)) await input(press);
+			else return { copied: await asking((check) => copiedBy(page, check, press)) };
 			break;
 		}
 		case "mouse": {
 			const { x, y, event, button } = command;
-			if (event === "click") await page.mouse.click(x, y, { button });
-			else {
+			await input(async () => {
+				if (event === "click") return page.mouse.click(x, y, { button });
 				await page.mouse.move(x, y);
 				signal?.throwIfAborted();
 				if (event === "down") await page.mouse.down({ button });
 				if (event === "up") await page.mouse.up({ button });
-			}
+			});
 			break;
 		}
 		case "scroll":
-			if (command.x !== undefined && command.y !== undefined) await page.mouse.move(command.x, command.y);
-			signal?.throwIfAborted();
-			await page.mouse.wheel(command.dx, command.dy);
+			await input(async () => {
+				if (command.x !== undefined && command.y !== undefined) await page.mouse.move(command.x, command.y);
+				signal?.throwIfAborted();
+				await page.mouse.wheel(command.dx, command.dy);
+			});
 			break;
 		case "evaluate":
 			return { result: await page.evaluate(command.script) };
@@ -243,10 +282,7 @@ export async function pageAction(
 		}
 		case "download": {
 			const path = await projectFile(folder, command.path, true);
-			const [download] = await Promise.all([
-				page.waitForEvent("download", { signal }),
-				page.locator(command.selector).click({ signal }),
-			]);
+			const [download] = await Promise.all([page.waitForEvent("download", { signal }), click(command.selector)]);
 			const source = await download.createReadStream();
 			signal?.throwIfAborted();
 			await pipeline(source, createWriteStream(path, { flags: "wx" }), { signal });
