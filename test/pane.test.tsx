@@ -108,6 +108,39 @@ it("leaves Pi's hover alone while it acts; forwards scaled clicks, text, keys an
 	]);
 });
 
+it("types what Option, dead keys, an input method and the emoji picker give, once each, on a Mac", async (t) => {
+	t.mock.getter(navigator, "platform", () => "MacIntel");
+	const { commands, surface, select } = await render();
+	const field = page.screen.getByLabelText<HTMLTextAreaElement>("Type into the page");
+	select(50, 90);
+	assert.ok(document.activeElement === field, "a click on the page readies the field");
+	assert.equal(fireEvent.mouseDown(surface), false, "and the browser doesn't take the focus away again");
+	const compose = (steps: string[], text: string) => {
+		fireEvent.compositionStart(field);
+		for (const value of [...steps, text]) {
+			fireEvent.keyDown(field, { key: value, isComposing: true });
+			fireEvent.input(field, { target: { value }, isComposing: true });
+		}
+		fireEvent.compositionEnd(field, { data: text });
+	};
+	fireEvent.keyDown(field, { key: "Alt", altKey: true });
+	for (const key of ["@", "€", "{"]) fireEvent.keyDown(field, { key, altKey: true });
+	fireEvent.keyDown(field, { key: "Dead" });
+	compose(["´"], "é");
+	compose(["に", "にほ"], "日本");
+	fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+	fireEvent.input(field, { target: { value: "👩‍💻" } });
+	fireEvent.keyDown(field, { key: "Backspace", altKey: true });
+	fireEvent.keyDown(field, { key: "a", metaKey: true });
+	await waitFor(() => assert.equal(commands.length, 10));
+	assert.deepEqual(commands.slice(2), [
+		...["@", "€", "{", "é", "日本", "👩‍💻"].map((text) => ({ action: "type", text })),
+		{ action: "key", key: "Option+Backspace" },
+		{ action: "key", key: "Command+a" },
+	]);
+	assert.equal(field.value, "");
+});
+
 /** Touches the page as fingers do. The stage takes them, so its size and the page's are what jsdom lacks. */
 async function fingers(surface: HTMLElement) {
 	// A finger never lands before the page's effects ran.

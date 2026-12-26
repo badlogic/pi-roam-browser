@@ -10,6 +10,9 @@
 
 ### Fixed
 
+- Every character of your keyboard reaches the page: what Option gives on a Mac and AltGr elsewhere (`@`, `€`, `{`), accents typed with a dead key, input methods and the emoji picker. Option and AltGr characters were taken for shortcuts, and one Chromium didn't know, such as `«`, showed an error and swallowed what was typed after it.
+- A Mac's shortcuts work in a browser that runs on Linux: Cmd+A, X and Z, Cmd or Option with the arrows and Backspace, each with Shift too.
+- A key or shortcut that Chromium doesn't know does nothing instead of showing an error. Pi's tools still get the error.
 - On a touch screen a swipe scrolls the page and a pinch zooms, instead of both selecting text. A tap clicks; holding, then dragging presses the mouse button.
 
 ## [0.1.0]

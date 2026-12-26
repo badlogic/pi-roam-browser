@@ -24,7 +24,7 @@ async function fixture(t: TestContext, idle?: number) {
 		res.end(`<!doctype html><title>Browser test</title>
 			<style>body{height:2500px}#button{display:block;color:rgb(10,20,30);width:100px;height:40px}</style>
 			<button id="button" onclick="this.textContent='Done'">Start</button>
-			<input id="text"><input type="file" id="file"><a href="/file" download>Download</a>
+			<input id="text"><textarea id="lines" rows="4" cols="40"></textarea><input type="file" id="file"><a href="/file" download>Download</a>
 			<script>console.log('loaded')</script>`);
 	});
 	await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -102,6 +102,65 @@ test("Chromium renders revisioned frames, accepts input and captures matching DO
 	assert.match(annotation!.screenshot, /^\/9j\//);
 	const region = { x: 11, y: 15, width: 104, height: 67 };
 	assert.deepEqual((await human({ action: "annotate", ...region })).annotation!.region, region);
+});
+
+test("a key Chromium doesn't know types its character or does nothing, tells only Pi, and holds no modifier down", async (t) => {
+	const { url, run, human, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	await run({ action: "fill", selector: "#text", text: "" });
+	await human({ action: "key", key: "«" });
+	for (const key of ["Alt+«", "Control+Shift+ö", "F13"]) {
+		await human({ action: "key", key });
+		await human({ action: "type", text: "a" });
+	}
+	await assert.rejects(run({ action: "key", key: "Alt+Entr" }), /Unknown key: "Entr"/);
+	await human({ action: "type", text: "b@€{é" });
+	assert.equal(await evaluate("document.querySelector('#text').value"), "«aaab@€{é");
+});
+
+test("a Mac's shortcuts edit as on a Mac, whatever Chromium runs on, and hold no modifier down", async (t) => {
+	const { url, run, human, evaluate } = await fixture(t);
+	await run({ action: "navigate", url });
+	const lines = "document.querySelector('#lines')";
+	// The text before and after `keys`, with `|` for the caret, or at both ends of the selection.
+	const edit = async (text: string, ...keys: string[]) => {
+		const start = text.indexOf("|");
+		const end = Math.max(start, text.lastIndexOf("|") - 1);
+		const value = JSON.stringify(text.replaceAll("|", ""));
+		await evaluate(`${lines}.focus(); ${lines}.value = ${value}; ${lines}.setSelectionRange(${start}, ${end})`);
+		for (const key of keys) await human({ action: "key", key });
+		const marked = "start === end ? [0, start] : [0, start, end]";
+		return evaluate(
+			`(({ value, selectionStart: start, selectionEnd: end }) => (${marked}).map((at, i, all) => value.slice(at, all[i + 1])).join("|"))(${lines})`,
+		);
+	};
+	const text = "one\ntwo th|ree four\nfive";
+	for (const [key, expected] of Object.entries({
+		"Command+a": "|one\ntwo three four\nfive|",
+		"Command+ArrowLeft": "one\n|two three four\nfive",
+		"Command+Shift+ArrowLeft": "one\n|two th|ree four\nfive",
+		"Command+ArrowRight": "one\ntwo three four|\nfive",
+		"Command+Shift+ArrowRight": "one\ntwo th|ree four|\nfive",
+		"Command+ArrowUp": "|one\ntwo three four\nfive",
+		"Command+Shift+ArrowUp": "|one\ntwo th|ree four\nfive",
+		"Command+ArrowDown": "one\ntwo three four\nfive|",
+		"Command+Shift+ArrowDown": "one\ntwo th|ree four\nfive|",
+		"Option+ArrowLeft": "one\ntwo |three four\nfive",
+		"Option+Shift+ArrowLeft": "one\ntwo |th|ree four\nfive",
+		"Option+Backspace": "one\ntwo |ree four\nfive",
+		"Option+Shift+Backspace": "one\ntwo |ree four\nfive",
+		"Command+Backspace": "one\n|ree four\nfive",
+		"Command+Shift+Backspace": "one\n|ree four\nfive",
+	}))
+		assert.equal(await edit(text, key), expected, key);
+	// Unlike Shift+Home and Backspace, which would move the selection's end first.
+	assert.equal(await edit("one\ntwo |three| four", "Command+Backspace"), "one\ntwo | four");
+	assert.equal(await edit(text, "Command+a", "Command+Backspace"), "|");
+	assert.equal(await edit("one |two|", "Command+x"), "one |");
+	assert.equal(await edit("one |two|", "Command+x", "Command+z"), "one |two|");
+	assert.equal(await edit("one |two|", "Command+x", "Command+z", "Command+Shift+z"), "one |");
+	await human({ action: "type", text: "a" });
+	assert.equal(await evaluate(`${lines}.value`), "one a");
 });
 
 test("project authentication persists, tabs are conversation-scoped and other profiles stay isolated", async (t) => {

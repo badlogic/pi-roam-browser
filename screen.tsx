@@ -1,4 +1,5 @@
-import { type KeyboardEvent, type PointerEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type PointerEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { keyReader } from "./keys.ts";
 import styles from "./pane.module.css";
 import type { Command, Point, Region, Viewport } from "./protocol.ts";
 import { pagePoint, useTouch } from "./touch.ts";
@@ -27,18 +28,11 @@ export function bounds(region: Region, viewport: Viewport) {
 	};
 }
 
-function keyCommand(event: KeyboardEvent): Command | undefined {
-	const { key, metaKey, ctrlKey, altKey, shiftKey } = event;
-	if (event.nativeEvent.isComposing || ["Shift", "Control", "Alt", "Meta", "Dead", "Process"].includes(key)) return;
-	if ((metaKey || ctrlKey) && key.toLowerCase() === "v") return; // paste delivers the text
-	if (!ctrlKey && !metaKey && !altKey && [...key].length === 1) return { action: "type", text: key };
-	const chord = [ctrlKey && "Control", metaKey && "Meta", altKey && "Alt", shiftKey && "Shift", key];
-	return { action: "key", key: chord.filter(Boolean).join("+") };
-}
-
 export function Screen({ frame, viewport, pendingSize, mode, hover, action, children }: ScreenProps) {
 	const stage = useRef<HTMLDivElement>(null);
 	const surface = useRef<HTMLDivElement>(null);
+	const field = useRef<HTMLTextAreaElement>(null);
+	const [readKey] = useState(() => keyReader(/^(Mac|iPhone|iPad|iPod)/.test(navigator.platform)));
 	const image = useRef<HTMLImageElement>(null);
 	useLayoutEffect(() => {
 		const url = URL.createObjectURL(new Blob([frame], { type: frame[0] === 0xff ? "image/jpeg" : "image/webp" }));
@@ -71,8 +65,11 @@ export function Screen({ frame, viewport, pendingSize, mode, hover, action, chil
 		if (phase !== "down" && !start.current && !(hover && !mode && phase === "move")) return;
 		const at = pagePoint(client, surface.current!, viewport);
 		if (phase === "down") {
-			surface.current!.focus({ preventScroll: true });
 			start.current = at;
+			// Input methods open their window at the field: about where the text goes.
+			const { left, top } = bounds({ ...at, width: 0, height: 0 }, viewport);
+			Object.assign(field.current!.style, { left, top });
+			field.current!.focus({ preventScroll: true });
 		}
 		if (!mode) {
 			action({ action: "mouse", event: phase === "cancel" ? "up" : phase, ...at, button });
@@ -88,6 +85,12 @@ export function Screen({ frame, viewport, pendingSize, mode, hover, action, chil
 			} else setSelection(region);
 		}
 		if (phase === "up" || phase === "cancel") start.current = null;
+	}
+	/** Types what the browser put into the field. */
+	function takeText() {
+		const text = field.current!.value;
+		field.current!.value = "";
+		if (text) action({ action: "type", text });
 	}
 	const { view, handlers } = useTouch({ stage, surface, viewport, picking: mode !== undefined, press, action });
 	function pointer(event: PointerEvent<HTMLDivElement>, phase: "down" | "move" | "up" | "cancel") {
@@ -111,14 +114,13 @@ export function Screen({ frame, viewport, pendingSize, mode, hover, action, chil
 					ref={surface}
 					role="application"
 					aria-label="Interactive browser"
-					// biome-ignore lint/a11y/noNoninteractiveTabindex: the streamed remote application receives keyboard input here.
-					tabIndex={0}
 					className={styles.input}
 					data-mode={mode}
 					onPointerDown={(e) => pointer(e, "down")}
 					onPointerMove={(e) => pointer(e, "move")}
 					onPointerUp={(e) => pointer(e, "up")}
 					onPointerCancel={(e) => pointer(e, "cancel")}
+					onMouseDown={(e) => e.preventDefault()} // the field keeps the focus
 					onContextMenu={(e) => e.preventDefault()}
 					onWheel={(e) => {
 						const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? viewport.height : 1;
@@ -127,9 +129,9 @@ export function Screen({ frame, viewport, pendingSize, mode, hover, action, chil
 					}}
 					onKeyDown={(e) => {
 						if (mode) return;
-						if (e.key === "Escape") e.currentTarget.blur();
-						const command = keyCommand(e);
+						const command = readKey(e.nativeEvent);
 						if (command) {
+							if (e.key === "Escape") field.current!.blur();
 							e.preventDefault();
 							e.stopPropagation();
 							action(command);
@@ -142,6 +144,27 @@ export function Screen({ frame, viewport, pendingSize, mode, hover, action, chil
 						}
 					}}
 				>
+					<textarea
+						ref={field}
+						className={styles.keys}
+						aria-label="Type into the page"
+						// Tapping the page must not open a phone's keyboard: nothing here knows whether a text field was tapped.
+						inputMode="none"
+						autoCapitalize="off"
+						autoComplete="off"
+						autoCorrect="off"
+						spellCheck={false}
+						readOnly={mode !== undefined}
+						onFocus={(e) => {
+							// Shows the focus only where the keyboard moved it here. Neither case: the window got it back.
+							if (start.current || e.relatedTarget)
+								e.currentTarget.toggleAttribute("data-tabbed", !start.current);
+						}}
+						onInput={(e) => {
+							if (!(e.nativeEvent as InputEvent).isComposing) takeText();
+						}}
+						onCompositionEnd={takeText}
+					/>
 					<img ref={image} alt="Browser page" draggable={false} />
 				</div>
 				{selection && <div className={styles.region} style={bounds(selection, viewport)} />}

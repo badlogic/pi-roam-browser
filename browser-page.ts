@@ -3,7 +3,8 @@ import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Page, Request } from "playwright";
-import type { Command, Panel, Point, Region, Reply } from "./protocol.ts";
+import { systemKey } from "./keys.ts";
+import type { Command, Panel, Point, Region, Reply, Scope } from "./protocol.ts";
 
 // Track requests from their start, not just their response: a request made during
 // a pause can complete after the agent has been allowed back in.
@@ -111,7 +112,41 @@ function selectedRegion(point: Point & Partial<Region>, element?: Region): Regio
 	return element;
 }
 
-export async function pageAction(page: Page, command: Command, folder: string, signal?: AbortSignal): Promise<Reply> {
+// Cmd+Backspace deletes back to the start of the line, or just the selection. No key does that off a Mac, but Chromium
+// has the command everywhere, undone in one step.
+async function deleteToLineStart(page: Page) {
+	const session = await page.context().newCDPSession(page);
+	const key = { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8, modifiers: 4 };
+	try {
+		const commands = ["deleteToBeginningOfLine"];
+		await session.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key, commands });
+		await session.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+	} finally {
+		await session.detach();
+	}
+}
+
+// Playwright knows the keys of a US keyboard. It holds a chord's modifiers down before it looks its key up, and leaves
+// them down when it doesn't know it: whatever is typed next would be lost.
+async function pressKey(page: Page, key: string, agent: boolean) {
+	if (process.platform !== "darwin" && key === "Meta+Backspace") return deleteToLineStart(page);
+	try {
+		await page.keyboard.press(key);
+	} catch (error) {
+		if (!(error instanceof Error && error.message.includes("Unknown key"))) throw error;
+		for (const modifier of ["Alt", "Control", "Meta", "Shift"])
+			if (key.includes(modifier)) await page.keyboard.up(modifier);
+		if ([...key].length === 1) await page.keyboard.type(key);
+		else if (agent) throw error; // a person's keyboard may have any key, but Pi should learn of its mistake
+	}
+}
+
+export async function pageAction(
+	page: Page,
+	command: Command,
+	{ folder, agent }: Scope,
+	signal?: AbortSignal,
+): Promise<Reply> {
 	const navigation = { waitUntil: "domcontentloaded", signal } as const;
 	switch (command.action) {
 		case "new":
@@ -142,7 +177,7 @@ export async function pageAction(page: Page, command: Command, folder: string, s
 			await page.keyboard.type(command.text);
 			break;
 		case "key":
-			await page.keyboard.press(command.key);
+			await pressKey(page, systemKey(command.key, process.platform), agent);
 			break;
 		case "mouse": {
 			const { x, y, event, button } = command;

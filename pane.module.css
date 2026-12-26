@@ -138,8 +138,9 @@
 	overflow-wrap: anywhere;
 	color: var(--muted);
 }
+/* Clipped, not hidden: a browser scrolls a hidden overflow to the field being typed in. */
 .stage {
-	overflow: hidden;
+	overflow: clip;
 	touch-action: none;
 	user-select: none;
 	-webkit-user-select: none;
@@ -147,7 +148,7 @@
 }
 .screen {
 	position: relative;
-	overflow: hidden;
+	overflow: clip;
 	outline: 1px solid var(--line);
 }
 .input {
@@ -157,10 +158,30 @@
 .input[data-mode] {
 	cursor: crosshair;
 }
+/* Unseen, but where the browser delivers text; 16px, or iOS zooms in on it. */
+.pane .keys {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 1px;
+	min-width: 0;
+	height: 1em;
+	min-height: 0;
+	padding: 0;
+	border: none;
+	font-size: 16px;
+	resize: none;
+	opacity: 0;
+	pointer-events: none;
+}
 .input img {
 	width: 100%;
 	height: 100%;
 	display: block;
+}
+.keys[data-tabbed]:focus + img {
+	outline: 2px solid var(--semantic-color-focus-halo);
+	outline-offset: -2px;
 }
 .region,
 .anchor {

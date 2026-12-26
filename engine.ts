@@ -351,7 +351,7 @@ class Project {
 			signal?.throwIfAborted();
 			if (!first && (action === "new" || (action === "navigate" && !group.active))) await this.create(group);
 			signal?.throwIfAborted();
-			return await this.act(group, command, scope.folder, signal);
+			return await this.act(group, command, scope, signal);
 		} finally {
 			if (agent) group.agents--;
 			// Never deliver an answer (including an error containing page content)
@@ -360,7 +360,7 @@ class Project {
 		}
 	}
 
-	private async act(group: Group, command: Command, folder: string, signal?: AbortSignal): Promise<Reply> {
+	private async act(group: Group, command: Command, scope: Scope, signal?: AbortSignal): Promise<Reply> {
 		if (command.action === "state") {
 			if (group.active?.fitPane && command.pane) await group.active.resize(command.pane);
 			return { state: await this.watch(group, command.since, command.viewer) };
@@ -385,7 +385,7 @@ class Project {
 			tab.fitPane = false;
 			return { result: tab.page.viewportSize() };
 		}
-		return pageAction(tab.page, command, folder, signal);
+		return pageAction(tab.page, command, scope, signal);
 	}
 }
 

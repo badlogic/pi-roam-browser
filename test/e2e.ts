@@ -204,6 +204,86 @@ it("opens an agent-controlled browser beside chat, shares it, pauses Pi and stag
 	}
 });
 
+it("types @, €, { and é of a German keyboard into the page, on a Mac and with AltGr", async (t) => {
+	let value = "";
+	const site = createServer((request, response) => {
+		const { searchParams, pathname } = new URL(request.url!, "http://site");
+		if (pathname === "/report") {
+			value = searchParams.get("value")!;
+			response.end();
+			return;
+		}
+		response.setHeader("Content-Type", "text/html");
+		response.end(`<!doctype html><title>Fixture</title><textarea id="text" style="position:fixed;inset:0"></textarea>
+<script>
+let last = Promise.resolve();
+text.oninput = () => { const { value } = text; last = last.then(() => fetch("/report?value=" + encodeURIComponent(value))); };
+</script>`);
+	});
+	site.listen(0, "127.0.0.1");
+	await once(site, "listening");
+	t.after(() => site[Symbol.asyncDispose]());
+	const address = site.address();
+	assert(address && typeof address !== "string");
+	const server = await testServer(
+		{ ...localServer, plugins: [await pluginRoot(t), TEST_MODEL_PROVIDER], idleMs: 60_000 },
+		context,
+	);
+	try {
+		const origin = `http://127.0.0.1:${server.port}`;
+		await using browser = await chromium.launch({ channel: "chromium" });
+		const { token, path } = await session(server, `http://127.0.0.1:${address.port}`);
+		const storageState = {
+			cookies: [],
+			origins: [{ origin, localStorage: [{ name: SIGN_IN_STORAGE, value: token }] }],
+		};
+		const typed = async (page: Page, expected: string) => {
+			for (let tries = 0; value !== expected; tries++) {
+				assert.ok(tries < 100, `${JSON.stringify(value)}, not ${JSON.stringify(expected)}`);
+				await page.waitForTimeout(50);
+			}
+		};
+		const alt = 1;
+		const ctrl = 2;
+		for (const [platform, held, reply] of [
+			["MacIntel", alt, "Navigation complete"],
+			["Win32", ctrl | alt, "First attempt complete"],
+		] as const) {
+			await using page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, storageState });
+			page.setDefaultTimeout(15_000);
+			await page.addInitScript((platform) => {
+				Object.defineProperty(navigator, "platform", { get: () => platform });
+			}, platform);
+			await page.goto(origin + path);
+			await ask(page, "Use the browser", reply); // which opens its pane
+			let expected = "";
+			await waitForFit(page);
+			await page.getByRole("application", { name: "Interactive browser" }).click();
+			// What the browser reports of a German keyboard: Playwright's own has a US layout.
+			const keyboard = await page.context().newCDPSession(page);
+			const key = async (key: string, modifiers = 0, text = key) => {
+				const press = { key, modifiers, text, unmodifiedText: text };
+				await keyboard.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", ...press });
+				await keyboard.send("Input.dispatchKeyEvent", { type: "keyUp", key, modifiers });
+			};
+			for (const character of ["@", "€", "{", "«"]) await key(character, held);
+			await key("Dead", 0, "");
+			await keyboard.send("Input.imeSetComposition", { text: "´", selectionStart: 1, selectionEnd: 1 });
+			await keyboard.send("Input.insertText", { text: "é" });
+			await key("F13", 0, "");
+			await key("ö", ctrl, "");
+			await key("a");
+			expected += "@€{«éa";
+			await typed(page, expected);
+			assert.equal(await page.getByRole("alert").count(), 0);
+		}
+		assert.deepEqual(server.errors, []);
+		assert.deepEqual(server.pageErrors, []);
+	} finally {
+		await server.close(context);
+	}
+});
+
 it("on a phone, a swipe scrolls the page, a tap clicks and a pinch zooms, without selecting text", async (t) => {
 	const reports: { y: number; selected: string; clicks: number }[] = [];
 	const site = createServer((request, response) => {
