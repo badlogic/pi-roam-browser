@@ -26,6 +26,7 @@ The tests use disposable profiles, loopback sites and a scripted model. They do 
 - `copied.ts`, `pasted.ts` and `clipboard.ts`: between the page and the person's own clipboard.
 - `access.ts` and `server.ts`: caller authorization and the server-side entry point.
 - `engine.ts` and `browser-page.ts`: profile lifetime, tab isolation, pausing and Playwright actions.
+- `blocked.ts`: Chrome's own dialogs, which nobody sees here: what keeps pages from asking, and what notices a tab that takes no input.
 - `tab-line.ts`: a pane's input for each tab, in order. `turns.ts`: one input at a time into a page, whoever sends it.
 - `protocol.ts`, `contract.ts` and `worker.ts`: command schemas and agent tools.
 

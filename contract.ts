@@ -26,9 +26,12 @@ export const BROWSER_SWITCHES = [
 	"inspect",
 	"upload",
 	"download",
-	"profile",
 ] as const;
 export const BrowserToolsKind = browserPlugin.thing("tools", toolSwitches(BROWSER_SWITCHES, "Browser tools"));
+
+/** The switches off as an earlier version kept them (version 2 had a `profile` tool, which is gone). */
+export const keptSwitches = (old: unknown): string[] =>
+	Array.isArray(old) ? old.filter((name) => name !== "profile") : [];
 
 export const Browser = browserPlugin.remote("browser", {
 	version: 1,

@@ -1,6 +1,5 @@
 import {
 	type Ctx,
-	callerKeyOf,
 	forbidden,
 	type PiRoamPrincipal,
 	type Reference,
@@ -13,7 +12,6 @@ import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import {
 	callerKey,
 	callerOfPrincipal,
-	Gives,
 	SessionAccess,
 	type Things,
 	WorkspaceKindOf,
@@ -78,20 +76,10 @@ export async function browserScope(
 		const given = machine !== null && machine.implements === Machine.name ? machine : undefined;
 		checkMachine(location.machine, callerOfPrincipal(principal), given);
 	}
-	// Admin: the Pi's owner, or a person with Share (Admin) at the session's place. An agent acts for its session's
-	// people, so it counts as Admin where the Pi's owner has Share at the session's place (the owner's own sessions).
-	let admin = principal.kind === "person" && principal.person === owner;
-	if (!admin) {
-		const who = principal.kind === "person" ? caller : callerKeyOf({ kind: "person", person: owner });
-		const gives = await ctx.get(Gives, { workspace: info.parent, callerKey: who });
-		const answers = await until(gives.answers, (value) => value !== undefined, ctx);
-		admin = Object.values(answers).some((given) => given.ticks.includes("share"));
-	}
 	ctx.abortSignal?.throwIfAborted();
 	return {
 		// Each session has its own browser: its own profile and Chrome, its conversations' tabs inside it.
 		project: session,
-		admin,
 		conversation: `${session}:${conversation}`,
 		folder: location.folder,
 		agent: principal.kind === "worker",

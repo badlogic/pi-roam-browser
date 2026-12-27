@@ -7,7 +7,7 @@
 
 import type { BrowserContext, CDPSession, Page } from "playwright";
 
-const ORIGIN = "https://pi-capture.invalid";
+export const ORIGIN = "https://pi-capture.invalid";
 const BINDING = "__piVideo";
 const MARKER = "__pi_capture__";
 /** Most chunks a tab keeps: those since its last key frame, at most. */
@@ -346,7 +346,9 @@ export class TabVideo {
 				this.take(Number(message.slice(0, bar)), message.slice(bar + 1));
 			});
 		} catch (error) {
-			if (generation === this.generation) this.fail(String(error).slice(0, 300));
+			// A page that loads just then takes its title away before anything started: the pane's next poll tries again.
+			const left = String(error).includes("context was destroyed");
+			if (generation === this.generation && !left) this.fail(String(error).slice(0, 300));
 		} finally {
 			this.starting = false;
 		}

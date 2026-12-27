@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Frame, Locator, Page, Request } from "playwright";
+import { arriving, blocked, isBlocked, mouseAt, reopen } from "./blocked.ts";
 import { copiedBy } from "./copied.ts";
 import { copies, systemKey } from "./keys.ts";
 import { pasteInto } from "./pasted.ts";
@@ -150,6 +151,9 @@ async function pressKey(page: Page, key: string, agent: boolean) {
 const inputMs = 1000;
 const elementMs = 10_000;
 const typedAtOnce = 50;
+/** While a person types or moves, whether it arrives is asked only so often; for a press of the mouse or Pi, always. */
+const heardMs = 1000;
+const heardAt = new WeakMap<Page, number>();
 
 /** Does `command` in `page`, its input in turn. `check` throws where a frame no longer has the page a person saw. */
 export async function pageAction(
@@ -171,6 +175,15 @@ export async function pageAction(
 		return turns.take(() => {
 			signal?.throwIfAborted();
 			return act();
+		});
+	}
+	/** Real input, in turn: throws where Chrome lets none into the tab. */
+	function arrives<T>(act: () => Promise<T>, always = agent) {
+		return input(async () => {
+			if (!always && performance.now() - (heardAt.get(page) ?? Number.NEGATIVE_INFINITY) < heardMs) return act();
+			const done = await arriving(page, act);
+			heardAt.set(page, performance.now());
+			return done;
 		});
 	}
 	/**
@@ -214,7 +227,9 @@ export async function pageAction(
 		await input(() => act(element, { timeout: inputMs, signal }));
 	}
 	const click = (selector: string) =>
-		onElement(selector, "isEnabled", (element, options) => element.click({ ...options, noWaitAfter: true }));
+		onElement(selector, "isEnabled", (element, options) =>
+			arriving(page, () => element.click({ ...options, noWaitAfter: true })),
+		);
 	const navigation = { waitUntil: "domcontentloaded", signal } as const;
 	switch (command.action) {
 		case "new":
@@ -233,7 +248,9 @@ export async function pageAction(
 			await page.goForward(navigation);
 			break;
 		case "reload":
-			await page.reload(navigation);
+			// Chrome's dialogs stay while the tab stays on the site, also through a reload.
+			if (await isBlocked(page)) await reopen(page, navigation);
+			else await page.reload(navigation);
 			break;
 		case "click":
 			await click(command.selector);
@@ -250,28 +267,34 @@ export async function pageAction(
 			// A long text takes its time, so others get their turn in between.
 			const text = [...command.text];
 			for (let at = 0; at < text.length; at += typedAtOnce)
-				await input(() => page.keyboard.type(text.slice(at, at + typedAtOnce).join("")));
+				await arrives(() => page.keyboard.type(text.slice(at, at + typedAtOnce).join("")));
 			break;
 		}
 		case "paste":
+			// A paste goes in through the page, also where no key does: it would add to what the person meant to replace.
+			if (await turns.take(() => isBlocked(page))) throw blocked();
 			if (command.text || command.picture)
 				await asking((ready) => pasteInto(page, ready, command.text, command.picture));
 			break;
 		case "key": {
 			const press = () => pressKey(page, systemKey(command.key, process.platform), agent);
-			if (agent || !copies(command.key)) await input(press);
+			if (agent || !copies(command.key)) await arrives(press);
 			else return { copied: await asking((ready) => copiedBy(page, ready, press)) };
 			break;
 		}
 		case "mouse": {
 			const { x, y, event, button } = command;
-			await input(async () => {
+			const act = async () => {
+				mouseAt(page, x, y);
 				if (event === "click") return page.mouse.click(x, y, { button });
 				await page.mouse.move(x, y);
 				signal?.throwIfAborted();
 				if (event === "down") await page.mouse.down({ button });
 				if (event === "up") await page.mouse.up({ button });
-			});
+			};
+			// A person's move or release says nothing: the press did.
+			if (agent || event === "down" || event === "click") await arrives(act, true);
+			else await input(act);
 			break;
 		}
 		case "scroll":

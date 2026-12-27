@@ -20,12 +20,13 @@ import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { chromium } from "playwright";
 import { browserScope } from "./access.ts";
-import { BROWSER_SWITCHES, Browser, BrowserToolsKind } from "./contract.ts";
+import { BROWSER_SWITCHES, Browser, BrowserToolsKind, keptSwitches } from "./contract.ts";
 import { BrowserEngine } from "./engine.ts";
 import { Installer } from "./installer.ts";
 import { messages } from "./messages.ts";
 import { browserPlugin } from "./plugin.ts";
 import type { Reply } from "./protocol.ts";
+import { removeProfiles } from "./remote.ts";
 
 /** A workspace change as Pi Roam's `WorkspaceChanges` tells it. */
 type WorkspaceChange = {
@@ -39,11 +40,11 @@ type WorkspaceChange = {
  */
 const WorkspaceChanges = (roamServer as unknown as Record<string, unknown>).WorkspaceChanges;
 
-// Version 2 added the `profile` switch: a value of version 1 (switches off then) stays as it was.
+// Version 2 added a `profile` switch, version 3 took it away: the other switches off stay as they were.
 const switches = browserPlugin.thingValue(BrowserToolsKind, "switches", {
 	...switchesValue(BROWSER_SWITCHES),
-	version: 2,
-	migrate: (old) => (Array.isArray(old) ? (old as string[]) : []),
+	version: 3,
+	migrate: keptSwitches,
 });
 const present = allow({});
 const absent = deny("Browser: access denied", messages.message("denied"));
@@ -83,9 +84,7 @@ export default defineFacet((host) => {
 			const removeRemote = async (machine: string, names: string[]) => {
 				const host = await reachMachine(things, keep.value, pi, machine as ThingId, ctx);
 				if (!host) throw new Error(`machine ${machine} can't be reached`);
-				const folders = names.map((name) => `${host.home}/.pi-roam-browser/${name}`);
-				const result = await host.env.exec(["rm", "-rf", ...folders], undefined, ctx);
-				if (!result.ok || result.value.exitCode !== 0) throw new Error(`the profile on ${machine} stays`);
+				await removeProfiles(host, names, ctx);
 			};
 			for (const session of sessions) await engine.forget(session, removeRemote);
 		};
@@ -143,16 +142,6 @@ export default defineFacet((host) => {
 									return host;
 								}
 							: undefined;
-						if (command.action === "profile") {
-							if (!scope.admin)
-								throw new Error("Only an Admin of the session's place or the Pi's owner may do this.");
-							const done = await engine.profile(
-								scope,
-								command.use,
-								machine && reach ? { machine, reach } : undefined,
-							);
-							return answer({ result: done });
-						}
 						if (machine && reach) {
 							return answer(await engine.run(scope, command, { machine, reach }));
 						}

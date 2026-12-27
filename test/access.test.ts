@@ -5,6 +5,7 @@ import {
 	type PiRoamPrincipal,
 	type SessionId,
 	sessionOf,
+	Workspace,
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
@@ -13,6 +14,7 @@ import { callerKey, makeWorkspace, SessionAccess, Things } from "@earendil-works
 import { AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, owner, person, ROOT_CONVERSATION, testServer } from "@earendil-works/pi-roam/v1/testing";
 import { browserScope } from "../access.ts";
+import { keptSwitches } from "../contract.ts";
 import { localServer } from "./plugin-root.ts";
 
 it("lets in the session's own agent and whoever may message it, and checks that on each call", async (t) => {
@@ -55,7 +57,6 @@ it("lets in the session's own agent and whoever may message it, and checks that 
 	// Each session has its own browser (profile and Chrome).
 	const expected = {
 		project: session,
-		admin: true,
 		folder: server.home,
 		conversation: `${session}:${ROOT_CONVERSATION}`,
 		agent: false,
@@ -100,11 +101,26 @@ it("lets in the session's own agent and whoever may message it, and checks that 
 		person(server, { name, in: [session], role }, context);
 	await assert.rejects(scope(await add("Viewer", "viewer")), denied);
 	const participant = await add("Participant", "participant");
-	// Neither has Share (Admin) at the session's place: they can't copy a machine's Chrome profile in.
-	assert.deepEqual(await scope(participant), { ...expected, files: false, install: false, admin: false });
-	assert.deepEqual(await scope(await add("Editor", "editor")), { ...expected, install: false, admin: false });
+	assert.deepEqual(await scope(participant), { ...expected, files: false, install: false });
+	assert.deepEqual(await scope(await add("Editor", "editor")), { ...expected, install: false });
 	// Company changes nothing for those already here, and opens no other session.
 	assert.deepEqual(await scope(user), expected);
 	assert.deepEqual(await scope(worker), agentAccess);
 	await assert.rejects(scope(participant, other), denied);
+	// An archived session's pane may still ask: refused, so no Chrome starts on the profile that is being deleted.
+	await server.host.root(
+		async (ctx) => {
+			const above = withTicks(await ctx.get(Workspace, { workspace: project.workspace }), "move")!;
+			await above.archiveWorkspace({ workspace: session, archived: true }, ctx);
+		},
+		context,
+		{ principal: user },
+	);
+	await assert.rejects(scope(user));
+	await assert.rejects(scope(worker));
+});
+
+it("loads switches kept while there was a `profile` tool", () => {
+	assert.deepEqual(keptSwitches(["evaluate", "profile", "manage"]), ["evaluate", "manage"]);
+	assert.deepEqual(keptSwitches([]), []);
 });

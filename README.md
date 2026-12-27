@@ -22,7 +22,7 @@ git:github.com/badlogic/pi-roam-browser@main
 Open a session, then choose **+ → Browser**. The browser runs on the session's machine:
 
 - **This device:** Playwright's matching Chromium on the Pi Roam server. Select **Install Chromium** if prompted.
-- **Another machine of your Pi** (a Radius machine or an SSH host, macOS or Linux): the Chrome or Chromium installed there, started over the machine's own connection, as the computer use plugin starts its driver. Nothing else is installed there. `localhost` in the browser is then that machine's.
+- **Another machine of your Pi** (a Radius machine or an SSH host; macOS, Linux or Windows): the Chrome or Chromium installed there, started over the machine's own connection, as the computer use plugin starts its driver. Nothing else is installed there. `localhost` in the browser is then that machine's.
 
 Each session has its own browser: its own profile (a fresh one, not your personal Chrome profile) and its own Chrome, with each conversation's tabs inside it.
 
@@ -54,9 +54,10 @@ Drag the divider to change the page's actual viewport. Click the dimensions for 
 
 ## Limitations
 
-- **The session's machine, as its user.** The browser runs where the session works: on This device as the server's user and on its network, on another machine as the account Pi's connection there runs as. Only macOS and Linux machines; not Windows, and not Gondolin sandboxes yet.
+- **The session's machine, as its user.** The browser runs where the session works: on This device as the server's user and on its network, on another machine as the account Pi's connection there runs as. Not in Gondolin sandboxes yet. On Windows it runs headless, started through PowerShell.
 - **File transfers on This device only.** On another machine, upload and download aren't offered yet.
 - **Another machine needs Chrome.** It uses the installed Google Chrome or Chromium; the pane says so if there is none. On a Mac it runs headless; with `PI_ROAM_BROWSER_HEADED=1` in the Pi Roam server's environment it runs with windows instead, hidden (a second Chrome icon shows in the Dock while it runs), which draws more frames a second.
+- **No passkeys, payment sheets, screen sharing or links into apps.** Chrome asks for these in dialogs of its own, which the pane can't show, so pages are told no. Sign in with a password instead. After a site's own user name and password prompt (HTTP authentication), a tab may take no input: the pane says so, and **Reload** or another site helps.
 - **Chromium is not part of the install.** The owner clicks **Install Chromium** once, and again when an update brings a newer Playwright. Agents can't install it.
 - **Linux may need system libraries.** If Chromium reports `error while loading shared libraries`, run this once on the server, in the plugin's folder: `sudo npx playwright install-deps chromium`.
 - **It reaches what the server reaches,** `localhost` and the local network included. There is no list of allowed sites. That adds little where Pi has a shell on the server anyway. In a session where you switched the shell off, switch **Browser tools** off too, and share it only with people who may use the browser: the switches stop agents, not the pane.
@@ -75,15 +76,13 @@ Drag the divider to change the page's actual viewport. Click the dimensions for 
 
 **Use test accounts.** Conversations have separate tabs but share their session's sign-ins and site storage: whatever you sign in to in one conversation, Pi and everyone who may message the session can use in every conversation of it. Each session has its own profile, in `rolandkakonyi.browser/` under Pi's data directory on This device, or in `~/.pi-roam-browser/` on another machine. **Archiving a session deletes its browser for good:** its profiles (here and on other machines) and its tabs are deleted, sign-ins and site data with them. Restoring the session doesn't bring them back: its browser starts fresh. Removing a session deletes them the same way. A session that went while the plugin was off loses them at the plugin's next start; a profile on a machine that can't be reached then goes once it can.
 
-**Your own Chrome profile, copied.** An Admin of the session's place (or the Pi's owner; an agent where the owner is Admin there) can ask Pi to copy the machine's default Chrome profile into the session's browser (the `profile` tool): its cookies, saved logins, local storage and preferences, no caches. Everyone who may message the session can then act as you on those sites. The original is only read. On a Mac, Chrome encrypts cookies with a key in your Keychain, which a Chrome started by Pi may not get: sign-ins may not carry over.
-
 **Check the whole screen before sending.** Each comment includes a full viewport JPEG, the URL, coordinates and available DOM and style details. Previously sent messages can be seen if you share the session later.
 
 Unless you pause Pi, it can read everything you do in the page. **Pause Pi** stops browser tools, not scripts already running or other tools such as the shell. Read the [security boundaries and private reporting instructions](SECURITY.md) before using authenticated sites.
 
 ## Agent tools
 
-Pi Roam exposes `rolandkakonyi__browser__tools` through code mode. Use **Browser tools** in Settings to switch individual tools off. `evaluate` executes arbitrary JavaScript expressions, including promises, in the active page. It can read or change authenticated site data. Disabling it does not prevent other interactions with signed-in sites. `profile` (Admin only) copies the machine's own Chrome profile in with `use: true`, and removes the copy with `use: false`.
+Pi Roam exposes `rolandkakonyi__browser__tools` through code mode. Use **Browser tools** in Settings to switch individual tools off. `evaluate` executes arbitrary JavaScript expressions, including promises, in the active page. It can read or change authenticated site data. Disabling it does not prevent other interactions with signed-in sites.
 
 ```js
 await tools.rolandkakonyi__browser__tools__navigate({ url: 'http://localhost:3000' });

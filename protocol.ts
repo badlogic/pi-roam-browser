@@ -18,8 +18,6 @@ export type Scope = { project: string; conversation: string; folder: string; age
 export type Access = Scope & {
 	/** Moves files between pages and the folder. */ files: boolean;
 	install: boolean;
-	/** Admin of the session's place, or the Pi's owner: may copy the machine's own Chrome profile in. */
-	admin?: boolean;
 	/** The machine Chrome runs on when it isn't This device. */
 	machine?: ThingId;
 };
@@ -77,7 +75,6 @@ export const parameters = {
 	inspect: position,
 	upload: file,
 	download: file,
-	profile: { use: bool() },
 } as const;
 
 /** The tab a person sees, which may no longer be the active one once their command arrives. */
@@ -118,7 +115,6 @@ export const Command = union([
 	obj({ action: lit("inspect"), ...inTab, ...parameters.inspect }),
 	obj({ action: lit("upload"), ...parameters.upload }),
 	obj({ action: lit("download"), ...parameters.download }),
-	obj({ action: lit("profile"), ...parameters.profile }),
 ]);
 export type Command = Static<typeof Command>;
 export type BrowserState = {

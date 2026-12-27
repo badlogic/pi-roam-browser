@@ -1,11 +1,11 @@
 // Chrome on another machine of the Pi: started over the machine's own pi-env connection with plain pipes (as the computer
 // use plugin starts its driver), speaking CDP on them (`--remote-debugging-pipe`: fd 3 in, fd 4 out, mapped onto stdin
-// and stdout by `sh`), bridged to a WebSocket on the server's loopback for Playwright's `connectOverCDP`.
+// and stdout by `sh`; on Windows handles PowerShell passes on), bridged to a WebSocket on the server's loopback for Playwright's `connectOverCDP`.
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { posix } from "node:path";
-import { BACKGROUND_CONTEXT } from "@earendil-works/pi-roam/v1";
+import { posix, win32 } from "node:path";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/pi-roam/v1";
 import { NodeExecutionEnv, openProcess, RemoteExecutionEnv } from "@earendil-works/pi-roam/v1/server";
 import type { MachineHost } from "@earendil-works/pi-roam/v1/server/environments";
 import type { BrowserContext, chromium } from "playwright";
@@ -49,6 +49,52 @@ echo "Chrome or Chromium is not installed on this machine." >&2
 exit 127
 `;
 
+/**
+ * The same on Windows, where a program can't be given fd 3 and 4 by a shell: Chrome inherits PowerShell's own stdin and
+ * stdout and is told their handles. PowerShell must not read stdin itself (`-InputFormat None`); it ends with Chrome, and
+ * ending it ends Chrome (the daemon keeps both in one job).
+ */
+export function windowsArgv(args: string[]): string[] {
+	const line = args.map((arg) => (/[\s"]/.test(arg) ? `"${arg.replaceAll('"', '\\"')}"` : arg)).join(" ");
+	const script = `
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$chrome = @($env:ProgramFiles, \${env:ProgramFiles(x86)}, $env:LOCALAPPDATA) | Where-Object { $_ } |
+  ForEach-Object { "$_\\Google\\Chrome\\Application\\chrome.exe"; "$_\\Chromium\\Application\\chrome.exe" } |
+  Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $chrome) { [Console]::Error.WriteLine('Chrome or Chromium is not installed on this machine.'); exit 127 }
+function Get-Pipe($stream) {
+  $field = $stream.GetType().GetField('_handle', [Reflection.BindingFlags]'NonPublic,Instance')
+  $field.GetValue($stream).DangerousGetHandle().ToInt64()
+}
+$pipes = "$(Get-Pipe ([Console]::OpenStandardInput())),$(Get-Pipe ([Console]::OpenStandardOutput()))"
+$start = New-Object Diagnostics.ProcessStartInfo $chrome, ("--headless=new --remote-debugging-io-pipes=$pipes " + '${line.replaceAll("'", "''")}')
+$start.UseShellExecute = $false
+$process = [Diagnostics.Process]::Start($start)
+$process.WaitForExit()
+exit $process.ExitCode
+`;
+	const encoded = Buffer.from(script, "utf16le").toString("base64");
+	const quiet = ["-NoProfile", "-NonInteractive", "-InputFormat", "None", "-OutputFormat", "Text"];
+	return ["powershell.exe", ...quiet, "-EncodedCommand", encoded];
+}
+
+const profiles = (host: MachineHost) => (host.platform === "posix" ? posix : win32).join(host.home, ".pi-roam-browser");
+
+/** Removes the profile folders `names` on the machine `host` reaches. */
+export async function removeProfiles(host: MachineHost, names: string[], ctx: Context): Promise<void> {
+	for (const name of names) {
+		const folder = (host.platform === "posix" ? posix : win32).join(profiles(host), name);
+		for (let attempt = 0; ; attempt++) {
+			const result = await host.env.remove(folder, { recursive: true, force: true }, ctx);
+			if (result.ok) break;
+			// A Chrome that just ended may still hold its files: Windows removes none that is open.
+			if (attempt === 5) throw new Error(`The browser's profile could not be removed: ${result.error.message}`);
+			await new Promise((resolve) => setTimeout(resolve, 500));
+		}
+	}
+}
+
 /** Launches Chrome on the machine `host` reaches, with the profile `profile` (a name) there. */
 export async function launchRemote(
 	browser: typeof chromium,
@@ -58,10 +104,10 @@ export async function launchRemote(
 	legacy?: string,
 ): Promise<BrowserContext> {
 	const host = await reach();
-	if (host.platform !== "posix") throw new Error("The browser runs Chrome only on a Mac or Linux machine for now.");
-	const dataDir = posix.join(host.home, ".pi-roam-browser", profile);
-	// A profile named the earlier way (by a hash) takes the session's name.
-	if (legacy) {
+	const windows = host.platform !== "posix";
+	const dataDir = (windows ? win32 : posix).join(profiles(host), profile);
+	// A profile named the earlier way (by a hash) takes the session's name. (Windows never had one.)
+	if (legacy && !windows) {
 		const old = posix.join(host.home, ".pi-roam-browser", legacy);
 		const move = '[ -d "$1" ] && [ ! -e "$2" ] && mv "$1" "$2"; true';
 		await host.env.exec(["/bin/sh", "-c", move, "sh", old, dataDir], undefined, BACKGROUND_CONTEXT).catch(() => {});
@@ -74,6 +120,8 @@ export async function launchRemote(
 		"--no-default-browser-check",
 		"--disable-session-crashed-bubble",
 		"--hide-crash-restore-bubble",
+		// Reloading a page that came from a form would ask in a dialog nobody sees.
+		"--disable-prompt-on-repost",
 		...CAPTURE_ARGS,
 		"--disable-features=Translate,MediaRouter,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling",
 		"--hide-scrollbars",
@@ -102,7 +150,7 @@ export async function launchRemote(
 	const headed = process.env.PI_ROAM_BROWSER_HEADED === "1";
 	const program = await startProgram(
 		host,
-		["/bin/sh", "-c", FIND_AND_RUN, "sh", ...(headed ? ["--pi-headed"] : []), ...args],
+		windows ? windowsArgv(args) : ["/bin/sh", "-c", FIND_AND_RUN, "sh", ...(headed ? ["--pi-headed"] : []), ...args],
 		{
 			onStdout: (bytes) => {
 				pending = pending.length ? Buffer.concat([pending, bytes]) : Buffer.from(bytes);
@@ -168,7 +216,7 @@ export async function launchRemote(
 		const close = async () => {
 			await connected.close().catch(() => {});
 			stop();
-			// Done once Chrome ended: its profile folder is free then (to copy into, or to remove).
+			// Done once Chrome ended: its profile folder is free then (to remove).
 			await Promise.race([program.exited.catch(() => {}), new Promise((resolve) => setTimeout(resolve, 8000))]);
 		};
 		context.close = close as BrowserContext["close"];

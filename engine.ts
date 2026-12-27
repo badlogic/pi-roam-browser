@@ -1,11 +1,10 @@
-import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { BACKGROUND_CONTEXT } from "@earendil-works/pi-roam/v1";
 import type { MachineHost } from "@earendil-works/pi-roam/v1/server/environments";
 import type { BrowserContext, CDPSession, chromium, Frame, Page } from "playwright";
+import { keepFromAsking } from "./blocked.ts";
 import { diagnostics, pageAction } from "./browser-page.ts";
 import { ProfileIndex } from "./profiles.ts";
 import type { BrowserState, Command, Point, Reply, Scope, Viewport } from "./protocol.ts";
@@ -20,34 +19,6 @@ const idleTimeout = 30 * 60 * 1000;
 /** A session's id, which names its profile folder. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-// Copies what sign-ins need from the machine's default Chrome profile (macOS or Linux) into profile folder $1 ($2 =
-// use), or removes that folder ($2 = remove). It only reads the original: databases through sqlite3's backup where it
-// can (a consistent copy while Chrome runs), else as files. Prints the sizes in KiB.
-const PROFILE_COPY = `
-set -e
-dst="$1"
-# A Chrome that just ended may still be letting go of its files.
-clear() { rm -rf "$dst" 2>/dev/null || { sleep 1; rm -rf "$dst" 2>/dev/null; } || { sleep 2; rm -rf "$dst"; }; }
-if [ "$2" = remove ]; then clear; echo "removed"; exit 0; fi
-if [ "$(uname)" = Darwin ]; then src="$HOME/Library/Application Support/Google/Chrome"; else src="$HOME/.config/google-chrome"; fi
-[ -d "$src/Default" ] || { echo "There is no Chrome profile at $src/Default on this machine." >&2; exit 3; }
-clear
-mkdir -p "$dst/Default"
-for d in "Local Storage" "Network"; do
-  [ -d "$src/Default/$d" ] && cp -R "$src/Default/$d" "$dst/Default/$d" || true
-done
-for f in Preferences "Secure Preferences"; do
-  [ -f "$src/Default/$f" ] && cp "$src/Default/$f" "$dst/Default/$f" || true
-done
-for f in "Network/Cookies" "Cookies" "Login Data" "Web Data"; do
-  [ -f "$src/Default/$f" ] || continue
-  mkdir -p "$(dirname "$dst/Default/$f")"
-  rm -f "$dst/Default/$f" "$dst/Default/$f-journal"
-  if command -v sqlite3 >/dev/null 2>&1 && sqlite3 -readonly "$src/Default/$f" ".backup '$dst/Default/$f'" 2>/dev/null; then :; else cp "$src/Default/$f" "$dst/Default/$f"; fi
-done
-cp "$src/Local State" "$dst/Local State"
-echo "copied $(du -sk "$dst" | cut -f1) KiB of a $(du -sk "$src/Default" | cut -f1) KiB profile"
-`;
 // How long a pane's request waits for a frame before it answers without one: how late a pane without frames learns of
 // a pause, a new tab or Pi at work.
 const frameWaitMs = 250;
@@ -374,7 +345,8 @@ class Project {
 	private async create(group: Group) {
 		if (!this.context) {
 			const opening: Promise<BrowserContext> = this.launch()
-				.then((context) => {
+				.then(async (context) => {
+					await keepFromAsking(context);
 					context.setDefaultTimeout(10_000);
 					context.setDefaultNavigationTimeout(30_000);
 					this.blank = context.pages()[0];
@@ -641,45 +613,6 @@ export class BrowserEngine {
 		project.launch = launch;
 		return project.run(scope, command);
 	}
-	/**
-	 * Copies the machine's own default Chrome profile (what sign-ins need) into this session's browser profile, or with
-	 * `use: false` removes it for a fresh one. The browser stops first and opens again at the next use, its tabs with it.
-	 */
-	async profile(
-		scope: Scope,
-		use: boolean,
-		remote?: { machine: string; reach: () => Promise<MachineHost> },
-	): Promise<string> {
-		const key = remote ? `${scope.project}@${remote.machine}` : scope.project;
-		// A new browser takes over at the next request, a pane's included, with the conversations' tabs.
-		const running = this.projects.get(key);
-		this.projects.delete(key);
-		await running?.close();
-		const name = scope.project;
-		if (!remote) {
-			const target = join(this.root, name);
-			return await new Promise((resolve, reject) =>
-				execFile("/bin/sh", ["-c", PROFILE_COPY, "sh", target, use ? "use" : "remove"], (error, stdout, stderr) =>
-					error ? reject(new Error(stderr.trim() || String(error))) : resolve(stdout.trim()),
-				),
-			);
-		}
-		const host = await remote.reach();
-		let output = "";
-		const result = await host.env.exec(
-			["/bin/sh", "-c", PROFILE_COPY, "sh", `${host.home}/.pi-roam-browser/${name}`, use ? "use" : "remove"],
-			{
-				onOutput: (text) => {
-					output += text;
-				},
-			},
-			BACKGROUND_CONTEXT,
-		);
-		if (!result.ok) throw new Error(String(result.error));
-		if (result.value.exitCode !== 0) throw new Error(output.trim() || `exit ${result.value.exitCode}`);
-		return output.trim();
-	}
-
 	/**
 	 * Session `session` was archived or removed: its browsers stop, and its profiles go, here and (through
 	 * `removeRemote`, which removes the named folders in `~/.pi-roam-browser` on a machine) on every machine that held
