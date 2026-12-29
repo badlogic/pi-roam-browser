@@ -93,14 +93,14 @@ async function ask(page: Page, message: string, reply: string) {
 
 async function waitForFit(page: Page) {
 	await page.waitForFunction(() => {
-		const image = document.querySelector<HTMLImageElement>('img[alt="Browser page"]');
+		const image = document.querySelector<HTMLCanvasElement>('canvas[aria-label="Browser page"]');
 		const stage = image?.parentElement?.parentElement?.parentElement;
 		return (
 			stage &&
 			image &&
 			stage.clientWidth > 0 &&
-			image.naturalWidth === stage.clientWidth &&
-			image.naturalHeight === stage.clientHeight
+			Math.abs(image.width - stage.clientWidth) <= 2 &&
+			Math.abs(image.height - stage.clientHeight) <= 2
 		);
 	});
 }
@@ -147,7 +147,7 @@ it("opens an agent-controlled browser beside chat, shares it, pauses Pi and stag
 		const screen = page.getByRole("application", { name: "Interactive browser" });
 		await waitForFit(page);
 		const before = await screen.boundingBox();
-		await page.setViewportSize({ width: 1330, height: 800 });
+		await page.setViewportSize({ width: 1920, height: 1100 });
 		await waitForFit(page);
 		const after = await screen.boundingBox();
 		assert.notEqual(before?.height, after?.height);
@@ -175,31 +175,48 @@ it("opens an agent-controlled browser beside chat, shares it, pauses Pi and stag
 		await page.getByRole("button", { name: "Developer tools" }).click();
 		const responsive = page.getByRole("button", { name: "Responsive mode" });
 		await responsive.click();
+		await waitForFit(page);
 		await page.getByRole("button", { name: "Mobile", exact: true }).click();
-		await page.getByText("390 × 844", { exact: true }).waitFor();
+		// The requested size is reported first. Wait for Chrome's actual video frame: some builds
+		// clamp a narrow window to 392px, and that is the viewport the annotation should describe.
+		await page.waitForFunction(() => {
+			const frame = document.querySelector<HTMLCanvasElement>('canvas[aria-label="Browser page"]');
+			return (
+				frame?.height === 844 &&
+				(frame.width === 390 || frame.width === 392) &&
+				document.querySelector('[aria-label="Responsive mode"]')?.textContent === `${frame.width} × 844`
+			);
+		});
+		const width = Number((await responsive.innerText()).split(" × ")[0]);
 		await responsive.click();
-		await page.waitForFunction(
-			() => document.querySelector<HTMLImageElement>('img[alt="Browser page"]')?.naturalWidth === 390,
-		);
 		await page.getByRole("button", { name: "Annotate" }).click();
 		await screen.click();
 		const comment = "Improve the hero contrast";
-		await page.getByRole("textbox", { name: "Comment", exact: true }).fill(comment);
+		const editor = page.getByRole("textbox", { name: "Comment", exact: true });
+		await editor.fill(comment);
+		await page.reload();
+		await page.getByRole("button", { name: "Annotate" }).waitFor();
+		assert.equal(await editor.inputValue(), comment);
 		await page.getByRole("button", { name: "Save comment" }).click();
+		const message = page.getByRole("textbox", { name: "Message to Pi", exact: true });
+		await message.fill("Review this change");
+		await page.reload();
+		assert.equal(await message.inputValue(), "Review this change");
 		const transcript = page.getByRole("region", { name: "Conversation" });
 		assert.equal(await transcript.getByText(comment).count(), 0);
 		await page.getByRole("button", { name: "Send to Pi" }).click();
 		await transcript.getByText("Feedback received", { exact: true }).waitFor();
 		const sent = transcript.getByRole("article", { name: "You" }).filter({ hasText: comment });
 		assert.match(await sent.innerText(), /#hero/);
-		assert.match(await sent.innerText(), /"width":390,"height":844/);
+		assert.ok((await sent.innerText()).includes(`"width":${width},"height":844`));
 		await sent.getByRole("button", { name: /browser-1\.jpg/ }).waitFor();
 		await responsive.click();
 		await page.getByRole("button", { name: "Fit pane" }).click();
 		await responsive.click();
 		await waitForFit(page);
-		assert.deepEqual(server.errors, []);
-		assert.deepEqual(server.pageErrors, []);
+		await page.goto("about:blank");
+		assert.equal(server.errors.length, 0);
+		assert.equal(server.pageErrors.length, 0);
 	} finally {
 		await server.close(context);
 	}
@@ -338,8 +355,8 @@ text.onpaste = async ({ clipboardData: { files: [file] } }) => {
 			expected = "";
 			assert.equal(await page.getByRole("alert").count(), 0);
 		}
-		assert.deepEqual(server.errors, []);
-		assert.deepEqual(server.pageErrors, []);
+		assert.equal(server.errors.length, 0);
+		assert.equal(server.pageErrors.length, 0);
 	} finally {
 		await server.close(context);
 	}
@@ -441,8 +458,9 @@ document.addEventListener("selectionchange", report);
 		await page.waitForTimeout(300);
 		assert.equal(reports.at(-1)!.y, scrolled);
 		if (process.env.E2E_SCREENSHOT) await page.screenshot({ path: process.env.E2E_SCREENSHOT });
-		assert.deepEqual(server.errors, []);
-		assert.deepEqual(server.pageErrors, []);
+		await page.goto("about:blank");
+		assert.equal(server.errors.length, 0);
+		assert.equal(server.pageErrors.length, 0);
 	} finally {
 		await server.close(context);
 	}

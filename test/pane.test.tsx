@@ -12,7 +12,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
 	await page.close(context);
-	assert.deepEqual(page.errors, []);
+	assert.equal(page.errors.length, 0);
 });
 
 const viewport = { width: 800, height: 400 };
@@ -27,7 +27,7 @@ const initial: BrowserState = {
 	revision: 7,
 };
 
-async function render() {
+async function render(part = "first", refuse = false) {
 	const commands: Command[] = [];
 	const batches: { notes: Annotation[]; message: string }[] = [];
 	const state = { ...initial };
@@ -74,8 +74,10 @@ async function render() {
 	}
 	page.render(
 		<BrowserPane
+			part={part}
 			run={run}
 			send={async (notes, message) => {
+				if (refuse) throw new Error("Send refused");
 				batches.push({ notes, message });
 			}}
 		/>,
@@ -542,6 +544,42 @@ it("two fingers zoom the pane alone, also while annotating", async () => {
 	);
 });
 
+it("restores a partial edit only in its conversation, and keeps the batch until a successful send", async () => {
+	const { select } = await render();
+	await click("Annotate");
+	select(30, 40);
+	await page.user.type(await page.screen.findByLabelText("Comment"), "original");
+	await click("Save comment");
+	await page.user.type(await page.screen.findByLabelText("Message to Pi"), "optional");
+	await click("Edit comment 1");
+	await page.user.type(await page.screen.findByLabelText("Comment"), " edited");
+	page.render(null);
+	await waitFor(() => assert.ok(!page.screen.queryByRole("application")));
+	await render("other");
+	await click("Annotate");
+	assert.ok(!page.screen.queryByLabelText("Comment") && !page.screen.queryByText("1. original"));
+	page.render(null);
+	await waitFor(() => assert.ok(!page.screen.queryByRole("application")));
+	await render("first", true);
+	assert.equal(page.screen.getByLabelText<HTMLTextAreaElement>("Comment").value, "original edited");
+	await click("Cancel");
+	await click("Send to Pi");
+	await page.screen.findByText(/Send refused/);
+	page.render(null);
+	await waitFor(() => assert.ok(!page.screen.queryByRole("application")));
+	const { batches } = await render();
+	await click("Send to Pi");
+	assert.equal(batches.length, 1);
+	assert.equal(batches[0].notes[0].comment, "original");
+	assert.equal(batches[0].notes[0].screenshot, "AAAA");
+	assert.equal(batches[0].message, "optional");
+	page.render(null);
+	await waitFor(() => assert.ok(!page.screen.queryByRole("application")));
+	await render();
+	await click("Annotate");
+	assert.ok(!page.screen.queryByText("1. original"));
+});
+
 it("stages, edits and removes notes, then sends one batch with the selected region and screenshot", async () => {
 	const { select, batches, commands } = await render();
 	await click("Annotate");
@@ -618,8 +656,8 @@ it("keeps frames and diagnostics tied to their tab when switching", async () => 
 	state.active = "2";
 	state.frame = undefined;
 	await page.screen.findByText("Waiting for page…");
-	assert.equal(page.screen.queryByText("entry: console"), null);
-	assert.equal(page.screen.queryByLabelText("Browser page"), null);
+	assert.ok(page.screen.queryByText("entry: console") === null);
+	assert.ok(page.screen.queryByLabelText("Browser page") === null);
 });
 
 it("uses the project path and selector for upload and download", async () => {
@@ -640,6 +678,7 @@ it("offers a one-click install then opens the first tab", async () => {
 	let installed = false;
 	page.render(
 		<BrowserPane
+			part="install"
 			run={async (command) => {
 				if (command.action === "install") installed = true;
 				return installed ? { state: initial } : { installation: "Chromium required" };
