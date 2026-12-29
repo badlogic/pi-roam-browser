@@ -23,6 +23,7 @@
 
 ### Fixed
 
+- Keep unsent annotations, including screenshots and the current edit, across pane remounts and page reloads on the same device.
 - A page that loaded just as its video started left the pane empty for five seconds.
 - A tab no longer goes deaf to every key and click when its page asks for a passkey (as Amazon's sign-in does), a payment, a screen to share or an app: Chrome asks in a dialog that nobody sees here, and drops all input until it is answered. Such a request is now declined at once, so the page goes on with its password form.
 - Where Chrome still lets no input into a tab, the pane and Pi's tools say so instead of answering as if it had worked, a paste no longer adds to the text it should replace, and **Reload** closes the dialog.

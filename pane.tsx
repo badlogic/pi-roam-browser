@@ -10,6 +10,7 @@ import {
 	UploadFileIcon,
 } from "@earendil-works/pi-roam/v1/web";
 import { useRef, useState } from "react";
+import { type Note, useAnnotations } from "./annotations.ts";
 import { readPicture, writeCopied } from "./clipboard.ts";
 import { copies } from "./keys.ts";
 import styles from "./pane.module.css";
@@ -17,8 +18,7 @@ import { type Annotation, type BrowserState, type Command, type Panel, pasteLimi
 import { bounds, type InTab, Screen } from "./screen.tsx";
 import { type Run, useBrowser } from "./use-browser.ts";
 
-type BrowserProps = { run: Run; send: (annotations: Annotation[], message: string) => Promise<void> };
-type Note = { id: number; tab: string; annotation: Annotation };
+type BrowserProps = { part: string; run: Run; send: (annotations: Annotation[], message: string) => Promise<void> };
 type Tool = "annotate" | "files" | "elements" | Panel;
 type Action = (command: Command) => Promise<Reply | undefined>;
 const copyMs = 2000;
@@ -220,7 +220,7 @@ function Pin({
 	);
 }
 
-export function BrowserPane({ run, send }: BrowserProps) {
+export function BrowserPane({ part, run, send }: BrowserProps) {
 	const {
 		pane,
 		pendingSize,
@@ -236,22 +236,21 @@ export function BrowserPane({ run, send }: BrowserProps) {
 		video,
 		videoProblem,
 	} = useBrowser(run);
-	const [tool, setTool] = useState<Tool>();
+	const feedback = useAnnotations(part);
+	const { notes, draft, message, pins, busy: sending, change } = feedback;
+	const [otherTool, setTool] = useState<Tool>();
+	const tool = feedback.open ? "annotate" : otherTool;
 	const [output, setOutput] = useState<{ tab: string; tool: Tool; text: string }>();
 	const active = state?.active ?? "";
 	const display = output && output.tab === active && output.tool === tool ? output.text : "";
 	const [responsive, setResponsive] = useState(false);
-	const [notes, setNotes] = useState<Note[]>([]);
-	const [draft, setDraft] = useState<Note>();
-	const [message, setMessage] = useState("");
-	const [sending, setSending] = useState(false);
-	const serial = useRef(0);
 	const dev = tool === "console" || tool === "errors" || tool === "network" || tool === "elements";
 	const showNotes = tool === "annotate";
 	const paused = state?.control === "paused";
 	const size = state && `${state.viewport.width} × ${state.viewport.height}`;
 	async function open(next?: Tool) {
-		setTool(next);
+		if (feedback.open !== (next === "annotate")) change({ open: next === "annotate" });
+		setTool(next === "annotate" ? undefined : next);
 		setOutput(undefined);
 		if (next === "console" || next === "errors" || next === "network") {
 			const reply = await act({ action: "diagnostics", panel: next });
@@ -265,7 +264,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 		const reply = await act({ ...command, tab: active });
 		if (reply && command.action === "inspect")
 			setOutput({ tab: active, tool: "elements", text: String(reply.result) });
-		if (reply?.annotation) setDraft({ id: ++serial.current, tab: active, annotation: reply.annotation });
+		if (reply?.annotation) feedback.capture(active, reply.annotation);
 	}
 	/** The copy whose text is not in the person's clipboard yet. */
 	const copying = useRef<Promise<Reply | undefined>>(undefined);
@@ -326,22 +325,12 @@ export function BrowserPane({ run, send }: BrowserProps) {
 		void act(command, load()); // queued now, so that what is typed next comes after it
 	}
 	async function submit() {
-		setSending(true);
 		try {
-			await send(
-				notes.map((n) => n.annotation),
-				message.trim(),
-			);
-			setNotes([]);
-			setMessage("");
-			open();
+			await feedback.submit(send);
 		} catch (reason) {
 			setError(String(reason));
-		} finally {
-			setSending(false);
 		}
 	}
-	const pins = draft && !notes.some((n) => n.id === draft.id) ? [...notes, draft] : notes;
 	return (
 		<div className={styles.pane} ref={pane}>
 			{(state?.error || videoProblem) && (
@@ -357,7 +346,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 					</button>
 				</div>
 			)}
-			{!state ? (
+			{!state || !feedback.ready ? (
 				<div className={styles.empty}>
 					<ComputerIcon size={28} />
 					<span>{connectionError || installation || "Starting browser…"}</span>
@@ -388,7 +377,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 							onClick={() => open(showNotes ? undefined : "annotate")}
 						>
 							<DrawIcon size={16} />
-							Annotate{notes.length > 0 && ` (${notes.length})`}
+							Annotate{pins.length > 0 && ` (${pins.length})`}
 						</button>
 						<button
 							type="button"
@@ -431,7 +420,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 										selected={note.id === draft?.id}
 										index={i + 1}
 										edit={() => {
-											if (!sending && !draft) setDraft(note);
+											if (!sending && !draft) change({ draft: note });
 										}}
 									/>
 								))}
@@ -465,17 +454,27 @@ export function BrowserPane({ run, send }: BrowserProps) {
 					)}
 					{showNotes && (
 						<div className={styles.panel}>
+							{feedback.warning && (
+								<p role="alert">
+									Browser storage unavailable or full. Keep this page open until you send your comments.
+								</p>
+							)}
+							{feedback.missing >= 0 && (
+								<p role="alert">
+									Screenshot {feedback.missing + 1} is missing. Copy the comment and recreate it before
+									sending.
+								</p>
+							)}
 							{draft ? (
 								<form
 									key={draft.id}
 									className={styles.row}
 									onSubmit={(event) => {
 										event.preventDefault();
-										const comment = String(new window.FormData(event.currentTarget).get("comment")).trim();
+										const comment = draft.annotation.comment.trim();
 										if (!comment) return;
 										const saved = { ...draft, annotation: { ...draft.annotation, comment } };
-										setNotes(pins.map((n) => (n.id === draft.id ? saved : n)));
-										setDraft(undefined);
+										change({ notes: pins.map((n) => (n.id === draft.id ? saved : n)), draft: null });
 									}}
 								>
 									<textarea
@@ -483,9 +482,17 @@ export function BrowserPane({ run, send }: BrowserProps) {
 										required
 										aria-label="Comment"
 										placeholder="Describe the change…"
-										defaultValue={draft.annotation.comment}
+										value={draft.annotation.comment}
+										onChange={(event) =>
+											change({
+												draft: {
+													...draft,
+													annotation: { ...draft.annotation, comment: event.target.value },
+												},
+											})
+										}
 									/>
-									<button type="button" onClick={() => setDraft(undefined)}>
+									<button type="button" onClick={feedback.cancel}>
 										Cancel
 									</button>
 									<button className={styles.primary} type="submit">
@@ -501,7 +508,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 												type="button"
 												title={n.annotation.url}
 												disabled={sending}
-												onClick={() => setDraft(n)}
+												onClick={() => change({ draft: n })}
 											>
 												{i + 1}. {n.annotation.comment}
 											</button>
@@ -509,22 +516,27 @@ export function BrowserPane({ run, send }: BrowserProps) {
 												type="button"
 												disabled={sending}
 												aria-label={`Delete comment ${i + 1}`}
-												onClick={() => setNotes(notes.filter((item) => item !== n))}
+												onClick={() => feedback.remove(n)}
 											>
 												<CloseIcon size={16} />
 											</button>
 										</div>
 									))}
-									{notes.length > 0 && (
+									{(notes.length > 0 || message) && (
 										<div className={styles.row}>
 											<textarea
 												aria-label="Message to Pi"
 												placeholder="Optional message…"
 												value={message}
 												disabled={sending}
-												onChange={(e) => setMessage(e.target.value)}
+												onChange={(e) => change({ message: e.target.value })}
 											/>
-											<button type="button" className={styles.primary} disabled={sending} onClick={submit}>
+											<button
+												type="button"
+												className={styles.primary}
+												disabled={sending || !notes.length || feedback.missing >= 0}
+												onClick={submit}
+											>
 												Send to Pi
 											</button>
 										</div>

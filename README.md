@@ -38,7 +38,7 @@ Pi's browser tools open the pane without moving focus out of chat. You can also 
 - **Use it together.** You and Pi work on the same page at the same time: click, type and scroll whenever you like. To keep Pi out, for example while you type a password, click **Pause Pi**: its browser tools stop across the session until you click **Resume**, also when you close the pane.
 - **Copy and paste.** Your copy, cut and paste keys work between the page and your own clipboard, and a Mac's shortcuts, such as Cmd+A or Option+Backspace, do what they do on a Mac.
 - **Use it on a phone.** Tap to click, swipe to scroll, pinch to zoom. Hold, then drag to select text or move something. Zooming only magnifies your view.
-- **Give feedback.** Select **Annotate**, click an element or drag over a region, and save a comment. Edit or remove numbered comments before **Send to Pi**. Send drafts before closing the pane or switching conversations.
+- **Give feedback.** Select **Annotate**, click an element or drag over a region, and save a comment. Edit or remove numbered comments before **Send to Pi**. Return to the same conversation on this device to continue a draft after switching panes or refreshing.
 - **Inspect the page.** Open **Developer tools** for console messages, errors, network summaries or element inspection. Refresh to see new entries. Network summaries include URLs, not response bodies.
 - **Transfer files.** Enter a Playwright selector and a project-relative path. Upload a regular file or save a download to a new file in an existing directory inside the working folder.
 
@@ -75,6 +75,8 @@ Drag the divider to change the page's actual viewport. Click the dimensions for 
 **Everyone who may message the session can use its browser,** with the session's sign-ins: where Pi has a shell on the server, they could ask it to do the same. Viewers can't. Moving files from the pane needs hands-on access to This device, and only the owner installs Chromium.
 
 **Use test accounts.** Conversations have separate tabs but share their session's sign-ins and site storage: whatever you sign in to in one conversation, Pi and everyone who may message the session can use in every conversation of it. Each session has its own profile, in `rolandkakonyi.browser/` under Pi's data directory on This device, or in `~/.pi-roam-browser/` on another machine. **Archiving a session deletes its browser for good:** its profiles (here and on other machines) and its tabs are deleted, sign-ins and site data with them. Restoring the session doesn't bring them back: its browser starts fresh. Removing a session deletes them the same way. A session that went while the plugin was off loses them at the plugin's next start; a profile on a machine that can't be reached then goes once it can.
+
+**Drafts stay on this device.** Pi Roam keeps your comments, edits, optional message, page details and full screenshots in browser storage for your user and conversation. They aren't synced between windows or devices. Cancel removes a new selection or reverts an edit. Delete a comment to remove its screenshot. A successful send clears the draft; a failed send keeps it. If storage is unavailable or full, keep this page open. Clearing site data can lose drafts; the browser may evict screenshots before text.
 
 **Check the whole screen before sending.** Each comment includes a full viewport JPEG, the URL, coordinates and available DOM and style details. Previously sent messages can be seen if you share the session later.
 

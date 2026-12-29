@@ -24,4 +24,6 @@ The plugin can reach sites accessible from the server, including local services.
 
 Agents can read what you type and see unless you pause them, and a pause is not private browsing. Already running scripts may continue. Other tools, such as a shell, are outside this control. Check open pages, sign-ins and site data before resuming. Previously sent messages remain in the transcript if you share the session later.
 
+Unsent annotations, including screenshots and page details, are stored locally in the Pi Roam browser, not in the controlled Chromium profile. They can outlive that profile. Use a trusted device and delete sensitive drafts.
+
 An annotation sends a screenshot of the **entire viewport**, not just the selection, along with page and element details. Check the image, URL and visible data before sending.
